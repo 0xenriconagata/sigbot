@@ -4,7 +4,7 @@ import pytest
 
 from sigbot.catalog import Catalog
 from sigbot.config import load_settings
-from sigbot.engine import Engine
+from sigbot.engine import Engine, utc_day
 from sigbot.ledger import Ledger
 from sigbot.notify import Control, Telegram
 from sigbot.paper import PaperExecutor
@@ -238,3 +238,61 @@ def test_daily_summary_includes_smart_score(world):
     engine.tick()
     assert any("Daily summary" in m and "Smart Score (global): 61.5" in m for m in sent)
     assert ledger.store.get_kv("smart_score")
+
+
+def test_a_bad_smart_score_reply_cannot_stop_the_midnight_roll(world):
+    engine, api, ledger, now, _ = world
+    engine.tick()
+    api.smart_score = lambda: ["marketType", "rank"]  # an object where a list of rows was expected
+    sent = []
+    engine.telegram.send = sent.append
+    now[0] += 86_400
+    engine.tick()
+    assert ledger.store.get_kv("paper:day") == utc_day(now[0])  # the day rolled: a restart will not crash again
+    assert any("Daily summary" in m and "Smart Score: unavailable" in m for m in sent)
+
+
+def test_a_failing_book_read_skips_only_that_order(world):
+    engine, api, ledger, now, _ = world
+    engine.tick()  # opens the Texas position
+    now[0] += 10
+    set_market(api, "d", 0.62, 0.63)  # its exit is due
+    set_market(api, "od", 0.54, 0.56)
+    set_market(api, "or", 0.50, 0.52)  # Ohio bids sum to 1.04: a basket candidate...
+    del api.b["or"]  # ...whose book read fails
+    assert [f.reason for f in engine.tick()] == ["conv-exit"]
+
+
+def test_one_reference_outage_keeps_the_other_sources_quotes(world):
+    engine, *_ = world
+
+    def down(keys):
+        raise ConnectionError("polymarket down")
+
+    engine.poly.quotes = down
+    engine.tick()
+    assert set(engine.ref) == {"KD", "KR"} and "S-TX" in engine.fair
+
+
+def test_fair_outage_alert_fires_without_any_fair_value_since_start(world):
+    engine, api, ledger, now, refs = world
+    refs.q = {}  # no reference prices from the start
+    sent = []
+    engine.telegram.send = sent.append
+    engine.tick()
+    now[0] += CFG.fair_outage_alert_s + 1
+    engine.tick()
+    assert any("No fair value" in m for m in sent)
+
+
+def test_a_market_list_that_loses_a_held_market_is_not_trusted(world):
+    engine, api, ledger, now, _ = world
+    engine.tick()  # buys D YES in Texas
+    sent = []
+    engine.telegram.send = sent.append
+    api.market_list = [MarketInfo("m3", "Will the Democratic Party win the Ohio Senate?", "open", ("od",), None),
+                       MarketInfo("m4", "Will the Republican Party win the Ohio Senate?", "open", ("or",), None)]
+    now[0] += CFG.catalog_refresh_s + 1
+    engine.tick()
+    assert "S-TX" in engine.catalog.races and "d" in engine.quotes  # the current list is kept: still protected
+    assert any("Market list looks incomplete" in m for m in sent)

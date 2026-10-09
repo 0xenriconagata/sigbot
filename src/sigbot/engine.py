@@ -40,6 +40,7 @@ from .strategies import arb, convergence as conv
 log = logging.getLogger(__name__)
 EQUITY_EVERY = 300.0
 FAIR_LOG_EVERY = 300.0
+REF_RETRY_S = 60.0  # after a reference failure: a source stuck in its retries must not slow every cycle's exits
 
 
 def utc_day(ts: float) -> str:
@@ -67,7 +68,8 @@ class Engine:
         self._next_fair_log = -math.inf
         self._next_catalog: Optional[float] = None  # the catalog was built just before start-up
         self._last_fair_at: Optional[float] = None
-        self.day: Optional[str] = store.get_kv(f"{ledger.mode}:day")  # per mode: a paper baseline must not carry into live
+        # per mode: a paper baseline must not carry into live
+        self.day: Optional[str] = store.get_kv(f"{ledger.mode}:day")
         saved = store.get_kv(f"{ledger.mode}:day_start_equity")
         self.day_start_equity: Optional[float] = float(saved) if saved else None
         self.last_tick: Optional[float] = None
@@ -84,27 +86,36 @@ class Engine:
     # ---- data ----
 
     def _refresh_refs(self, now: float) -> None:
+        """Each source on its own: one source's outage must not throw away the other's fresh quotes."""
         rows = [r for rs in self.mapping.values() for r in rs if r.status != "off"]
-        try:
-            fresh = {**self.kalshi.quotes(r.kalshi for r in rows), **self.poly.quotes(r.poly for r in rows)}
-        except Exception as e:  # an outage or a malformed payload: keep the last quotes, keep running
-            log.warning("reference prices failed: %s: %s", type(e).__name__, e)
-            self.telegram.alert("ref-error", f"Reference prices failed (keeping the last ones): {type(e).__name__}")
-            return
-        self.ref.update(fresh)
-        self.store.record_ref_quotes(fresh.values())
-        self._next_ref = now + self.cfg.ref_poll_s
+        failed = False
+        for name, client, keys in (("Kalshi", self.kalshi, [r.kalshi for r in rows]),
+                                   ("Polymarket", self.poly, [r.poly for r in rows])):
+            try:
+                fresh = client.quotes(keys)
+            except Exception as e:  # an outage or a malformed payload: keep the last quotes, keep running
+                failed = True
+                log.warning("%s prices failed: %s: %s", name, type(e).__name__, e)
+                self.telegram.alert(f"ref-error-{name}", f"{name} prices failed (keeping the last ones): "
+                                                         f"{type(e).__name__}")
+                continue
+            self.ref.update(fresh)
+            self.store.record_ref_quotes(fresh.values())
+        self._next_ref = now + (max(REF_RETRY_S, self.cfg.ref_poll_s) if failed else self.cfg.ref_poll_s)
 
     def _refresh_catalog(self, now: float) -> None:
-        """Re-read the market list: pay out holdings in settled markets, pick up new ones."""
+        """Re-read the market list: pay out holdings in settled markets, pick up new ones. A list that lost a
+        held market without settling it, or every open race, is not trusted: the current one is kept."""
         try:
             catalog = Catalog.build(self.api.markets(status="any"))
-        except (SigError, httpx.HTTPError) as e:
-            log.warning("market list refresh failed: %s", e)
+        except Exception as e:  # an outage or a malformed payload: keep the current list
+            log.warning("market list refresh failed: %s: %s", type(e).__name__, e)
+            self.telegram.alert("catalog-error", f"Market list refresh failed (keeping the current one): "
+                                                 f"{type(e).__name__}")
             return
         for h in self.ledger.snapshot():
             m = catalog.market_of_exchange.get(h.exchange_id)
-            if m is None or m.status != "settled":
+            if m is None or m.status.lower() != "settled":
                 continue
             outcome = (m.settled_with or "").upper()
             if outcome in ("YES", "NO"):
@@ -117,6 +128,14 @@ class Engine:
             realized = self.ledger.settle(h, payout, now, outcome)
             self.telegram.send(f"Settled {outcome}: {h.race} {h.side.upper()} x{h.qty:.0f} paid {payout:.2f} "
                                f"({realized:+,.0f})")
+        vanished = sorted({h.exchange_id for h in self.ledger.snapshot()} - set(catalog.market_of_exchange))
+        if vanished or (self.catalog.races and not catalog.races):
+            log.warning("market list looks incomplete (%d open races, held markets missing: %s)",
+                        len(catalog.races), vanished)
+            self.telegram.alert("catalog-suspect", f"Market list looks incomplete ({len(catalog.races)} open races"
+                                                   f"{'; held markets missing: ' + ', '.join(vanished) if vanished else ''}"
+                                                   f"): keeping the current one.", every=3600)
+            return
         self._use_catalog(catalog)
 
     def _fair_values(self, now: float) -> Dict[str, FairValue]:
@@ -128,28 +147,38 @@ class Engine:
         if now >= self._next_fair_log:
             self.store.record_fair(now, out.values())
             self._next_fair_log = now + FAIR_LOG_EVERY
-        if out or not self.mapping:
+        if out:
             self._last_fair_at = now
-        elif self._last_fair_at is not None and now - self._last_fair_at >= self.cfg.fair_outage_alert_s:
+        elif self._last_fair_at is None:
+            self._last_fair_at = now  # the outage clock starts at the first cycle without one, start-up included
+        elif now - self._last_fair_at >= self.cfg.fair_outage_alert_s:
             self.telegram.alert("fair-outage", f"No fair value for {(now - self._last_fair_at) / 60:.0f} min: "
                                                "reference prices stale or the mapping is broken. Only price stops "
                                                "protect open positions.", every=3600)
         return out
 
     def _book(self, exchange_id: str, force: bool = False) -> Optional[Book]:
-        """Read a book once per cycle. Entries stop at the budget; exits (`force`) never do."""
+        """Read a book once per cycle. Entries stop at the budget; exits (`force`) never do. A failed read skips
+        only the order that needed it: it must never cost the cycle its other exits."""
         if exchange_id not in self.books:
             if self._book_budget <= 0 and not force:
                 return None
             self._book_budget -= 1
-            self.books[exchange_id] = self.api.book(exchange_id)
+            try:
+                self.books[exchange_id] = self.api.book(exchange_id)
+            except Exception as e:
+                log.warning("book %s failed: %s: %s", exchange_id, type(e).__name__, e)
+                self.telegram.alert("book-error", f"Order book read failed for {exchange_id}: {type(e).__name__}")
+                return None
         return self.books[exchange_id]
 
     def _books_for(self, exchange_ids: Sequence[str], force: bool = False) -> Optional[Dict[str, Book]]:
+        """Every leg's book, or None when over the budget or a read failed."""
         missing = [e for e in exchange_ids if e not in self.books]
         if len(missing) > self._book_budget and not force:
             return None
-        return {e: self._book(e, force) for e in exchange_ids}  # type: ignore[misc]
+        books = {e: self._book(e, force) for e in exchange_ids}
+        return None if any(b is None for b in books.values()) else books  # type: ignore[return-value]
 
     # ---- intents ----
 
@@ -192,8 +221,8 @@ class Engine:
                     candidates.append((edge, race))
         for _, race in sorted(candidates, key=lambda c: -c[0]):
             books = self._books_for([l.exchange_id for l in race.legs])
-            if books is None:
-                break
+            if books is None:  # over the budget or a failed read: try the next candidate
+                continue
             intents = arb.size_entry(race, books, self.cfg)
             if intents:
                 claimed.add(race.key)
@@ -211,8 +240,8 @@ class Engine:
         out: List[Intent] = []
         for opp in sorted(best, key=lambda o: -o.ret):
             book = self._book(opp.exchange_id)
-            if book is None:
-                break
+            if book is None:  # over the budget or a failed read: try the next candidate
+                continue
             i = conv.entry_intent(opp, book, self.cfg)
             if i:
                 out.append(i)
@@ -232,7 +261,8 @@ class Engine:
         elif now >= self._next_catalog:
             self._refresh_catalog(now)
             self._next_catalog = now + self.cfg.catalog_refresh_s
-        self.quotes = self.api.quotes(self.catalog.exchange_ids())
+        held = {h.exchange_id for h in self.ledger.snapshot()}  # quoted even if their market left the list
+        self.quotes = self.api.quotes(sorted(set(self.catalog.exchange_ids()) | held))
         self.store.record_sig_quotes(now, self.quotes.values())
         check = getattr(self.executor, "check_fills", None)
         if check:
@@ -257,25 +287,31 @@ class Engine:
         day = utc_day(now)
         if day == self.day and self.day_start_equity is not None:
             return
-        if self.day is not None and self.day_start_equity is not None and day != self.day:
-            self.telegram.send(f"Daily summary {self.day}: equity {equity:,.0f} "
-                               f"({equity - self.day_start_equity:+,.0f} today)\n{self.status_text()}"
-                               f"\n{self._smart_score_line()}")
+        last_day, last_start = self.day, self.day_start_equity
+        # the new baseline is saved first: nothing in the summary below can leave the day un-rolled
         self.day, self.day_start_equity = day, equity
         self.store.set_kv(f"{self.ledger.mode}:day", day)
         self.store.set_kv(f"{self.ledger.mode}:day_start_equity", repr(equity))
+        if last_day is not None and last_start is not None and day != last_day:
+            self.telegram.send(f"Daily summary {last_day}: equity {equity:,.0f} "
+                               f"({equity - last_start:+,.0f} today)\n{self.status_text()}"
+                               f"\n{self._smart_score_line()}")
 
     def _smart_score_line(self) -> str:
+        """Never raises: an unexpected reply must not be able to stop the trading cycle."""
         try:
             rows = self.api.smart_score()
-        except (SigError, httpx.HTTPError) as e:
-            return f"Smart Score: unavailable ({e})"
-        self.store.set_kv("smart_score", json.dumps(rows))
-        if not rows:
-            return "Smart Score: no snapshot yet"
-        r = rows[0]
-        return (f"Smart Score ({r.get('marketType')}): {r.get('smartScoreDecayed')} | rank {r.get('rank')}"
-                f"/{r.get('totalTraders')} | elite: {r.get('isElite')} (cut {r.get('minimumEliteScore')})")
+            if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+                raise ValueError(f"unexpected reply shape: {type(rows).__name__}")
+            self.store.set_kv("smart_score", json.dumps(rows))
+            if not rows:
+                return "Smart Score: no snapshot yet"
+            r = rows[0]
+            return (f"Smart Score ({r.get('marketType')}): {r.get('smartScoreDecayed')} | rank {r.get('rank')}"
+                    f"/{r.get('totalTraders')} | elite: {r.get('isElite')} (cut {r.get('minimumEliteScore')})")
+        except Exception as e:
+            log.warning("smart score failed: %s: %s", type(e).__name__, e)
+            return f"Smart Score: unavailable ({type(e).__name__})"
 
     def _report(self, now: float, fills: List[Fill], notes: List[str], equity: float) -> None:
         if fills:
