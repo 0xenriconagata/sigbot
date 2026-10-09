@@ -1,8 +1,9 @@
 """Settings from the environment (.env). One frozen object is passed everywhere."""
 from __future__ import annotations
 
+import math
 import os
-from dataclasses import MISSING, dataclass, fields
+from dataclasses import MISSING, dataclass, field, fields
 from pathlib import Path
 from typing import Mapping, Optional
 
@@ -18,7 +19,7 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True)
 class Settings:
-    sig_api_key: str
+    sig_api_key: str = field(repr=False)
     tournament_slug: str
     sig_base_url: str = "https://www.thesuper.market/api/v1"
     stage: str = "paper"
@@ -29,7 +30,7 @@ class Settings:
     mapping_path: Path = Path("data/mapping.csv")
     log_path: Path = Path("data/sigbot.log")
     kill_file: Path = Path("data/KILL")
-    telegram_token: str = ""
+    telegram_token: str = field(default="", repr=False)
     telegram_chat_id: str = ""
     # polling
     sig_poll_s: float = 15.0
@@ -111,19 +112,35 @@ def load_settings(env: Optional[Mapping[str, str]] = None, env_file: str = ".env
 
 
 def _validate(s: Settings) -> None:
+    # Check all float fields are finite
+    for f in fields(s):
+        v = getattr(s, f.name)
+        if isinstance(v, float) and not math.isfinite(v):
+            raise ConfigError(f"{f.name.upper()} must be a finite number, not {v!r}")
+
     positive = ("read_budget", "write_budget", "sig_poll_s", "ref_poll_s", "ref_max_age_s", "min_order_qty",
                 "paper_start_cash", "arb_max_sets", "kalshi_min_oi", "poly_min_depth", "catalog_refresh_s",
-                "fair_outage_alert_s", "conv_max_hold_h")
+                "fair_outage_alert_s", "conv_max_hold_h", "arb_min_profit", "conv_min_edge", "conv_stop")
+    non_negative = ("conv_exit_band", "conv_unc_mult", "cash_floor", "max_books_per_tick")
     fractions = ("race_cap_frac", "arb_cap_frac", "net_cap_frac", "daily_loss_frac", "arb_depth_frac",
                  "arb_capital_bound_frac", "arb_early_share", "conv_kelly", "conv_take_half_at", "conv_depth_frac",
                  "conv_price_stop", "ref_max_spread", "ref_max_other", "ref_max_disagree")
+
     for name in positive:
         v = getattr(s, name)
         if not v > 0:  # also rejects NaN
             raise ConfigError(f"{name.upper()} must be greater than 0, not {v!r}")
+
+    for name in non_negative:
+        v = getattr(s, name)
+        if not v >= 0:  # also rejects NaN
+            raise ConfigError(f"{name.upper()} cannot be negative, not {v!r}")
+
     for name in fractions:
         v = getattr(s, name)
         if not 0 <= v <= 1:
             raise ConfigError(f"{name.upper()} must be between 0 and 1, not {v!r}")
-    if s.max_books_per_tick < 0 or s.cash_floor < 0:
-        raise ConfigError("MAX_BOOKS_PER_TICK and CASH_FLOOR cannot be negative")
+
+    # Budget ceiling checks (account per-minute limits)
+    if s.read_budget > 100 or s.write_budget > 30:
+        raise ConfigError(f"READ_BUDGET must be <= 100 and WRITE_BUDGET <= 30 (the account's per-minute limits), not {s.read_budget}/{s.write_budget}")

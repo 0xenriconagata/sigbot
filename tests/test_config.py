@@ -42,8 +42,17 @@ def test_bad_number():
         load_settings({**BASE, "READ_BUDGET": "lots"})
 
 
+def test_secrets_not_in_repr():
+    s = load_settings({**BASE, "SIG_API_KEY": "SUPERSECRETKEY", "TELEGRAM_TOKEN": "123:BOTSECRET"})
+    assert "SUPERSECRETKEY" not in repr(s) and "BOTSECRET" not in repr(s)
+    assert s.sig_api_key == "SUPERSECRETKEY"
+
+
 @pytest.mark.parametrize("name,value", [("SIG_POLL_S", "0"), ("SIG_POLL_S", "nan"), ("RACE_CAP_FRAC", "1.5"),
-                                        ("CONV_KELLY", "-0.1"), ("MAX_BOOKS_PER_TICK", "-1")])
+                                        ("CONV_KELLY", "-0.1"), ("MAX_BOOKS_PER_TICK", "-1"),
+                                        ("ARB_MIN_PROFIT", "-0.005"), ("CONV_MIN_EDGE", "nan"), ("SIG_POLL_S", "inf"),
+                                        ("CASH_FLOOR", "nan"), ("CONV_EXIT_BAND", "-0.01"), ("READ_BUDGET", "500"),
+                                        ("WRITE_BUDGET", "31")])
 def test_out_of_range_values_rejected(name, value):
     with pytest.raises(ConfigError, match=name):
         load_settings({**BASE, name: value})
