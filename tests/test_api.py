@@ -1,8 +1,9 @@
 import httpx
+import pytest
 import respx
 
 from sigbot.sig.api import SigApi
-from sigbot.sig.client import SigClient
+from sigbot.sig.client import SigClient, SigError
 from sigbot.sig.models import Book, Level, Quote
 
 BASE = "https://api.test/api/v1"
@@ -66,3 +67,25 @@ def test_quote_prices():
     assert q.entry_price("yes") == 0.45 and q.exit_price("yes") == 0.40
     assert q.entry_price("no") == 0.6 and q.exit_price("no") == 0.55
     assert Quote("7", "m", None, None, None).entry_price("no") is None
+
+
+def test_side_and_action_are_validated():
+    b = Book("7", (Level(0.40, 10),), (Level(0.45, 8),))
+    with pytest.raises(ValueError, match="side"):
+        b.ladder("YES", "buy")
+    with pytest.raises(ValueError, match="action"):
+        b.ladder("yes", "By")
+    with pytest.raises(ValueError, match="side"):
+        Quote("7", "m", 0.40, 0.45, None).entry_price("NO")
+    with pytest.raises(ValueError, match="side"):
+        Quote("7", "m", 0.40, 0.45, None).exit_price("No")
+
+
+@respx.mock
+def test_markets_stops_on_a_repeated_cursor():
+    page = {"data": [{"id": "1", "title": "T", "status": "open", "exchanges": [{"id": "11"}]}],
+            "pagination": {"hasMore": True, "nextCursor": "c1"}}
+    respx.get(f"{BASE}/tournaments/midterms/markets").mock(return_value=httpx.Response(200, json=page))
+    with pytest.raises(SigError) as e:
+        api().markets()
+    assert e.value.code == "BAD_PAGINATION"

@@ -18,6 +18,18 @@ def flip(p: float) -> float:
     return round(1.0 - p, 6)
 
 
+SIDES = ("yes", "no")
+ACTIONS = ("buy", "sell")
+
+
+def check_side(side: str, action: Optional[str] = None) -> None:
+    """Fail loudly on anything but the lower-case API values: a silent YES/NO mix-up inverts every price."""
+    if side not in SIDES:
+        raise ValueError(f"side must be 'yes' or 'no', not {side!r}")
+    if action is not None and action not in ACTIONS:
+        raise ValueError(f"action must be 'buy' or 'sell', not {action!r}")
+
+
 @dataclass(frozen=True)
 class Level:
     price: float
@@ -40,6 +52,7 @@ class Book:
 
     def ladder(self, side: str, action: str) -> List[Level]:
         """Levels a `side`/`action` order trades against, in that side's prices, best first."""
+        check_side(side, action)
         if side == "yes":
             return list(self.asks if action == "buy" else self.bids)
         if action == "buy":  # buy NO = sell YES into the bids
@@ -58,12 +71,14 @@ class Quote:
 
     def entry_price(self, side: str) -> Optional[float]:
         """Best price to buy `side` now."""
+        check_side(side)
         if side == "yes":
             return self.ask
         return None if self.bid is None else flip(self.bid)
 
     def exit_price(self, side: str) -> Optional[float]:
         """Best price to sell `side` now."""
+        check_side(side)
         if side == "yes":
             return self.bid
         return None if self.ask is None else flip(self.ask)

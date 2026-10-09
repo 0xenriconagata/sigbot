@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Dict, List, Optional, Sequence
 
-from .client import SigClient
+from .client import SigClient, SigError
 from .models import Book, HeldPosition, MarketInfo, Quote, Tournament, _f
 
 PRICES_CHUNK = 100  # GET /exchanges/prices takes at most 100 ids
@@ -31,6 +31,7 @@ class SigApi:
     def markets(self, status: str = "open") -> List[MarketInfo]:
         out: List[MarketInfo] = []
         cursor = None
+        seen = set()
         while True:
             page = self.client.get(f"/tournaments/{self.slug}/markets", limit=100, status=status, cursor=cursor)
             out += [MarketInfo.from_json(m) for m in page.get("data") or []]
@@ -38,6 +39,9 @@ class SigApi:
             if not pg.get("hasMore") or not pg.get("nextCursor"):
                 return out
             cursor = pg["nextCursor"]
+            if cursor in seen:  # a server bug must not hang the bot
+                raise SigError(0, "BAD_PAGINATION", f"market list cursor repeated: {cursor!r}")
+            seen.add(cursor)
 
     def quotes(self, exchange_ids: Sequence[str]) -> Dict[str, Quote]:
         out: Dict[str, Quote] = {}
