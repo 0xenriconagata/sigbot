@@ -9,14 +9,14 @@ from typing import Callable
 class TokenBucket:
     """`per_minute` tokens a minute, refilled continuously, with a small burst.
 
-    The burst is a fifth of the budget, so any 60-second window holds at most
-    per_minute + burst requests: 80 reads → ≤ 96 (limit 100), 25 writes → ≤ 30 (limit 30).
+    The burst is a tenth of the budget, so any 60-second window holds at most
+    per_minute + burst requests: 80 reads → ≤ 88 (limit 100), 25 writes → ≤ 27 (limit 30).
     """
 
     def __init__(self, per_minute: int, clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep):
         self.rate = per_minute / 60.0
-        self.capacity = max(1, per_minute // 5)
+        self.capacity = max(1, per_minute // 10)
         self.tokens = float(self.capacity)
         self.clock = clock
         self.sleep = sleep
@@ -44,7 +44,7 @@ class TokenBucket:
             self.sleep(wait)
 
     def drain(self, seconds: float) -> None:
-        """After a 429: spend nothing for `seconds`."""
+        """After a 429: spend nothing for `seconds` (never shortens a longer drain already running)."""
         with self._lock:
             self._refill()
-            self.tokens = -self.rate * seconds
+            self.tokens = min(self.tokens, -self.rate * seconds)

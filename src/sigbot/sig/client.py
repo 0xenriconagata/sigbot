@@ -3,10 +3,12 @@
 Retry policy (from the API docs): 429 waits Retry-After (default 60 s); 503 TX_CONFLICT /
 SERVICE_UNAVAILABLE back off with jitter; 409 REQUEST_IN_FLIGHT waits 90 s; 502
 ORDER_STATUS_UNKNOWN is retried with the same body (same idempotency key, so never placed
-twice). Every other 4xx is raised at once: a retry would not fix it.
+twice). Every other 4xx is raised at once: a retry would not fix it. A POST without an
+idempotencyKey is retried only after a 429, because any other failure may have been processed.
 """
 from __future__ import annotations
 
+import math
 import random
 import time
 import uuid
@@ -18,6 +20,10 @@ from .ratelimit import TokenBucket
 
 RETRYABLE = {"RATE_LIMITED", "TX_CONFLICT", "SERVICE_UNAVAILABLE", "REQUEST_IN_FLIGHT",
              "ORDER_STATUS_UNKNOWN", "NETWORK", "BAD_JSON"}
+MAX_RETRY_AFTER = 300.0
+# Without an idempotency key a failed POST may still have been processed, so only a request the server
+# refused before processing (rate limited) is retried.
+SAFE_WITHOUT_KEY = {"RATE_LIMITED"}
 
 
 class SigError(Exception):
@@ -40,11 +46,18 @@ def _parse_error(r: httpx.Response) -> SigError:
             retry_after = float(r.headers["Retry-After"])
         except ValueError:
             retry_after = None
+        if retry_after is not None:
+            retry_after = min(max(retry_after, 0.0), MAX_RETRY_AFTER) if math.isfinite(retry_after) else None
+    code, message = "", r.text[:200]
     try:
-        e = r.json()["error"]
-        code, message = str(e.get("code", "")), str(e.get("message", ""))
-    except (ValueError, KeyError, TypeError):
-        code, message = "", r.text[:200]
+        body = r.json()
+    except ValueError:
+        body = None
+    e = body.get("error") if isinstance(body, dict) else None
+    if isinstance(e, dict):
+        code, message = str(e.get("code") or ""), str(e.get("message") or "")
+    if r.status_code == 429:
+        code = "RATE_LIMITED"  # whatever the body says: gateways answer 429 in other shapes
     if not code:
         code = "SERVICE_UNAVAILABLE" if r.status_code >= 500 else f"HTTP_{r.status_code}"
     return SigError(r.status_code, code, message, retry_after)
@@ -75,6 +88,7 @@ class SigClient:
     def _request(self, method: str, path: str, params: Optional[Dict[str, Any]] = None,
                  json: Optional[Dict[str, Any]] = None) -> Any:
         bucket = self.reads if method == "GET" else self.writes
+        unkeyed_post = method == "POST" and not (json or {}).get("idempotencyKey")
         for attempt in range(1, self.max_attempts + 1):
             bucket.acquire()
             try:
@@ -89,11 +103,13 @@ class SigClient:
                         err = SigError(r.status_code, "BAD_JSON", f"response was not JSON: {r.text[:80]!r}")
                 else:
                     err = _parse_error(r)
-            if err.code not in RETRYABLE or attempt == self.max_attempts:
+            if err.code == "RATE_LIMITED":  # drain first, even on the last attempt
+                bucket.drain(60.0 if err.retry_after is None else err.retry_after)
+            if (err.code not in RETRYABLE or attempt == self.max_attempts
+                    or (unkeyed_post and err.code not in SAFE_WITHOUT_KEY)):
                 raise err
             if err.code == "RATE_LIMITED":
-                bucket.drain(err.retry_after or 60.0)  # the next acquire() waits it out
-                continue
+                continue  # the next acquire() waits it out
             if err.code == "REQUEST_IN_FLIGHT":
                 wait = 90.0
             elif err.retry_after is not None:
