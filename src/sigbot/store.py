@@ -54,21 +54,27 @@ class Store:
 
     def record_sig_quotes(self, ts: float, quotes: Iterable) -> None:
         rows = []
+        pending_updates = {}
         for q in quotes:
             v = (q.bid, q.ask, q.last)
-            if self._last_sig.get(q.exchange_id) != v:
-                self._last_sig[q.exchange_id] = v
+            cached = pending_updates.get(q.exchange_id, self._last_sig.get(q.exchange_id))
+            if cached != v:
+                pending_updates[q.exchange_id] = v
                 rows.append((ts, q.exchange_id, *v))
         self._write("INSERT INTO sig_quotes VALUES (?,?,?,?,?)", rows)
+        self._last_sig.update(pending_updates)
 
     def record_ref_quotes(self, quotes: Iterable) -> None:
         rows = []
+        pending_updates = {}
         for q in quotes:
             v = (q.bid, q.ask)
-            if self._last_ref.get(q.key) != v:
-                self._last_ref[q.key] = v
+            cached = pending_updates.get(q.key, self._last_ref.get(q.key))
+            if cached != v:
+                pending_updates[q.key] = v
                 rows.append((q.fetched_at, q.source, q.key, q.bid, q.ask, q.depth))
         self._write("INSERT INTO ref_quotes VALUES (?,?,?,?,?,?)", rows)
+        self._last_ref.update(pending_updates)
 
     def record_fair(self, ts: float, fair_values: Iterable) -> None:
         self._write("INSERT INTO fair_values VALUES (?,?,?,?,?,?)",
@@ -87,6 +93,23 @@ class Store:
         self._write("INSERT INTO fills VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     [(f.ts, f.mode, f.strategy, f.race, f.exchange_id, f.side, f.action, f.qty, f.price, f.reason,
                       f.order_id, f.fair)])
+
+    def commit_fill(self, mode: str, h: Holding, cash: float, f: Fill) -> None:
+        """The holding (deleted when empty), the cash and the fill in ONE transaction: a crash can never leave
+        them out of step."""
+        with self._lock:
+            with self.db:  # commits on success, rolls everything back on any error
+                if h.qty < 1e-9:
+                    self.db.execute("DELETE FROM holdings WHERE mode=? AND strategy=? AND race=? AND exchange_id=? "
+                                    "AND side=?", (mode, h.strategy, h.race, h.exchange_id, h.side))
+                else:
+                    self.db.execute("INSERT OR REPLACE INTO holdings VALUES (?,?,?,?,?,?,?,?,?,?)",
+                                    (mode, h.strategy, h.race, h.exchange_id, h.side, h.qty, h.cost,
+                                     int(h.half_taken), h.opened_at, h.fair_entry))
+                self.db.execute("INSERT OR REPLACE INTO cash VALUES (?,?)", (mode, cash))
+                self.db.execute("INSERT INTO fills VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                                (f.ts, f.mode, f.strategy, f.race, f.exchange_id, f.side, f.action, f.qty, f.price,
+                                 f.reason, f.order_id, f.fair))
 
     def record_paper_check(self, ts: float, exchange_id: str, side: str, action: str, price: float,
                            contested: bool) -> None:
@@ -125,7 +148,7 @@ class Store:
     def fills(self, mode: str, since: float = 0.0) -> List[Fill]:
         with self._lock:
             rows = self.db.execute("SELECT ts, mode, strategy, race, exchange_id, side, action, qty, price, reason, "
-                                   "order_id, fair FROM fills WHERE mode=? AND ts>=? ORDER BY ts",
+                                   "order_id, fair FROM fills WHERE mode=? AND ts>=? ORDER BY ts, rowid",
                                    (mode, since)).fetchall()
         return [Fill(*r) for r in rows]
 

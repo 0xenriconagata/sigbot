@@ -1,8 +1,10 @@
+import sqlite3
+
 import pytest
 
 from sigbot.fair import FairValue
 from sigbot.ledger import Ledger
-from sigbot.ledger_types import Fill, direction
+from sigbot.ledger_types import Fill, Holding, direction
 from sigbot.refs.models import RefQuote
 from sigbot.sig.models import Quote
 from sigbot.store import Store
@@ -109,3 +111,52 @@ def test_settle_pays_and_removes_the_holding(tmp_path):
     assert led.settle(h, 1.0, 5.0, "NO") == pytest.approx(60.0)
     assert led.holdings == {} and led.cash == pytest.approx(1000 - 40 + 100)
     assert led.store.fills("paper")[-1].reason == "settled-no"
+
+
+def test_a_failed_write_changes_nothing(tmp_path):
+    store = Store(tmp_path / "a.sqlite")
+    led = Ledger(store, "paper", 1000.0)
+    store.db.execute("DROP TABLE fills")  # the fill insert will now fail inside the transaction
+    with pytest.raises(sqlite3.OperationalError):
+        led.apply(fill("buy", 100, 0.40))
+    assert led.cash == 1000.0 and led.holdings == {}
+    again = Ledger(Store(tmp_path / "a.sqlite"), "paper", 1000.0)
+    assert again.cash == 1000.0 and again.holdings == {}
+
+
+def test_restart_keeps_fair_entry_half_taken_and_opened_at(tmp_path):
+    led = Ledger(Store(tmp_path / "r.sqlite"), "paper", 1000.0)
+    led.apply(Fill(7.0, "paper", "conv", "S-TX", "1", "yes", "buy", 100, 0.50, "conv-entry", fair=0.60))
+    led.apply(Fill(8.0, "paper", "conv", "S-TX", "1", "yes", "sell", 50, 0.55, "conv-half"))
+    h = Ledger(Store(tmp_path / "r.sqlite"), "paper", 1000.0).of("conv")[0]
+    assert (h.qty, h.fair_entry, h.half_taken, h.opened_at) == (50, pytest.approx(0.60), True, 7.0)
+
+
+def test_bad_fills_and_settles_are_rejected():
+    led = Ledger(Store(":memory:"), "paper", 1000.0)
+    with pytest.raises(ValueError):
+        led.apply(fill("buy", 0, 0.5))
+    with pytest.raises(ValueError):
+        led.apply(fill("hold", 10, 0.5))
+    with pytest.raises(ValueError):
+        led.apply(Fill(1, "live", "conv", "S-TX", "1", "yes", "buy", 10, 0.5, "x"))
+    with pytest.raises(ValueError):
+        led.settle(Holding("conv", "S-TX", "1", "yes", 100, 40.0), 1.0, 5.0, "YES")
+    with pytest.raises(ValueError):
+        led.value({}, mark="bid")
+    assert led.holdings == {} and led.cash == 1000.0
+
+
+def test_refund_settles_at_cost():
+    led = Ledger(Store(":memory:"), "paper", 1000.0)
+    led.apply(fill("buy", 100, 0.40))
+    h = led.of("conv")[0]
+    assert led.settle(h, h.avg, 5.0, "REFUND") == pytest.approx(0.0)
+    assert led.cash == pytest.approx(1000.0) and led.holdings == {}
+
+
+def test_a_book_exactly_ten_cents_wide_marks_at_mid():
+    led = Ledger(Store(":memory:"), "paper", 1000.0)
+    led.apply(fill("buy", 100, 0.20, ex="1"))
+    assert led.value({"1": Quote("1", "m", 0.30, 0.40, None)}, "mid") == pytest.approx(35.0)
+    assert led.value({"1": Quote("1", "m", 0.50, 0.60, None)}, "mid") == pytest.approx(55.0)

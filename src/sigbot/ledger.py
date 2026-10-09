@@ -7,6 +7,7 @@ live dict, so a fill landing mid-iteration cannot raise.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Dict, List, Mapping, Optional
 
 from .ledger_types import Fill, Holding, direction
@@ -27,51 +28,54 @@ class Ledger:
             store.set_cash(mode, self.cash)
 
     def apply(self, f: Fill) -> float:
-        """Book a fill; returns the realized profit (0 for buys)."""
+        """Book a fill; returns the realized profit (0 for buys). Memory changes only after the database has
+        committed the holding, the cash and the fill together."""
+        if f.mode != self.mode:
+            raise ValueError(f"a {f.mode} fill cannot be booked in the {self.mode} ledger")
+        if f.action not in ("buy", "sell") or not f.qty > 0:
+            raise ValueError(f"bad fill: action {f.action!r}, qty {f.qty!r}")
         key = (f.strategy, f.race, f.exchange_id, f.side)
-        h = self.holdings.get(key)
-        realized = 0.0
+        old = self.holdings.get(key)
+        h = replace(old) if old else Holding(f.strategy, f.race, f.exchange_id, f.side, 0.0, 0.0, False, f.ts)
+        cash, realized = self.cash, 0.0
         if f.action == "buy":
-            if h is None:
-                h = self.holdings[key] = Holding(f.strategy, f.race, f.exchange_id, f.side, 0.0, 0.0, False, f.ts)
             if f.fair is not None:  # fair value at entry, averaged over the shares bought
                 known = h.fair_entry if h.fair_entry is not None else f.fair
                 h.fair_entry = (known * h.qty + f.fair * f.qty) / (h.qty + f.qty)
             h.qty += f.qty
             h.cost += f.qty * f.price
-            self.cash -= f.qty * f.price
+            cash -= f.qty * f.price
         else:
-            if h is None or h.qty < f.qty - 1e-9:
-                raise ValueError(f"cannot sell {f.qty} of {key}: holding {0 if h is None else h.qty}")
+            if old is None or h.qty < f.qty - 1e-9:
+                raise ValueError(f"cannot sell {f.qty} of {key}: holding {0 if old is None else old.qty}")
             avg, before = h.avg, h.qty
             realized = f.qty * (f.price - avg)
             h.qty -= f.qty
             h.cost -= f.qty * avg
-            self.cash += f.qty * f.price
+            cash += f.qty * f.price
             if f.reason == "conv-half" and f.qty >= int(before) // 2:  # only a complete half counts
                 h.half_taken = True
-        self._store(h)
-        self.store.record_fill(f)
+        self._commit(h, cash, f)
         return realized
 
     def settle(self, h: Holding, payout_per_share: float, ts: float, settled_with: str) -> float:
-        """A market settled: every share pays `payout_per_share` (1, 0, or the cost for a refund)."""
-        h = self.holdings.get(h.key, h)
-        realized = h.qty * (payout_per_share - h.avg)
-        self.cash += h.qty * payout_per_share
-        self.store.record_fill(Fill(ts, self.mode, h.strategy, h.race, h.exchange_id, h.side, "sell", h.qty,
-                                    payout_per_share, f"settled-{settled_with.lower()}"))
-        h.qty, h.cost = 0.0, 0.0
-        self._store(h)
+        """A market settled: every share pays `payout_per_share` (1, 0, or the average cost for a refund)."""
+        held = self.holdings.get(h.key)
+        if held is None or held.qty < 1e-9:
+            raise ValueError(f"nothing held to settle for {h.key}")
+        realized = held.qty * (payout_per_share - held.avg)
+        f = Fill(ts, self.mode, held.strategy, held.race, held.exchange_id, held.side, "sell", held.qty,
+                 payout_per_share, f"settled-{settled_with.lower()}")
+        self._commit(replace(held, qty=0.0, cost=0.0), self.cash + held.qty * payout_per_share, f)
         return realized
 
-    def _store(self, h: Holding) -> None:
+    def _commit(self, h: Holding, cash: float, f: Fill) -> None:
+        self.store.commit_fill(self.mode, h, cash, f)  # raises before memory changes if the write fails
         if h.qty < 1e-9:
             self.holdings.pop(h.key, None)
-            self.store.delete_holding(self.mode, h)
         else:
-            self.store.save_holding(self.mode, h)
-        self.store.set_cash(self.mode, self.cash)
+            self.holdings[h.key] = h
+        self.cash = cash
 
     def snapshot(self) -> List[Holding]:
         return list(self.holdings.values())  # one atomic copy of the dict view
@@ -95,6 +99,8 @@ class Ledger:
         """What the holdings are worth now: at the best sell price (`mark="exit"`, conservative, for
         reporting) or at the mid (`mark="mid"`, for the daily loss stop, so the spread alone cannot
         trip it). A holding with no price, or a book wider than WIDE_SPREAD, counts at cost."""
+        if mark not in ("exit", "mid"):
+            raise ValueError(f"mark must be 'exit' or 'mid', not {mark!r}")
         total = 0.0
         for h in self.snapshot():
             q = quotes.get(h.exchange_id)
@@ -103,7 +109,7 @@ class Ledger:
                 px = q.exit_price(h.side)
                 entry = q.entry_price(h.side)
                 if mark == "mid":
-                    if px is None or entry is None or entry - px > WIDE_SPREAD:
+                    if px is None or entry is None or round(entry - px, 9) > WIDE_SPREAD:
                         px = None
                     else:
                         px = (px + entry) / 2
