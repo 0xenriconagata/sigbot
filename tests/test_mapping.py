@@ -11,6 +11,7 @@ def test_party_of():
     assert party_of("Will the Republicans win the Texas Senate race in 2026?") == "R"
     assert party_of("Dan Osborn (I)") == "I"
     assert party_of("Person A") is None
+    assert party_of("Will Republican X defeat Democrat Y?") is None
 
 
 def test_kalshi_series_for():
@@ -28,6 +29,8 @@ def test_kalshi_series_for():
     ("ohio-senate-special-election-winner", "S-OH"),
     ("pa-07-house-margin-of-victory-2026", None),
     ("atlantis-senate-election-winner", None),
+    ("which-party-will-win-the-senate-in-2026-2", "CH-SENATE"),
+    ("which-party-will-win-the-senate-in-2026-seat-count", None),
 ])
 def test_poly_race_key(slug, race):
     assert poly_race_key(slug) == race
@@ -90,9 +93,24 @@ def test_mapping_roundtrip_and_merge(tmp_path):
     save_mapping(path, merged.values())
     assert load_mapping(path) == merged
     assert [r.party for r in by_race(merged)["S-TX"]] == ["D", "R"]
+    assert not (tmp_path / "mapping.csv.tmp").exists()
 
 
 def test_blank_status_reads_as_auto(tmp_path):
     path = tmp_path / "m.csv"
     path.write_text("race,party,kalshi,poly,status,note\nS-TX,D,KD,PD,,\n", encoding="utf-8")
     assert load_mapping(path)[("S-TX", "D")].status == "auto"
+
+
+def test_bom_spaces_and_case_are_tolerated_and_blank_keys_dropped(tmp_path):
+    path = tmp_path / "m.csv"
+    path.write_text("﻿race,party,kalshi,poly,status,note\n s-tx ,d, KD ,PD, Manual ,pin\n,R,K,P,auto,\n",
+                    encoding="utf-8")
+    assert load_mapping(path) == {("S-TX", "D"): MapRow("S-TX", "D", "KD", "PD", "manual", "pin")}
+
+
+def test_unknown_status_is_an_error(tmp_path):
+    path = tmp_path / "m.csv"
+    path.write_text("race,party,kalshi,poly,status,note\nS-TX,D,KD,PD,maybe,\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="status"):
+        load_mapping(path)

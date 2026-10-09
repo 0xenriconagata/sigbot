@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import re
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
@@ -32,24 +33,39 @@ class MapRow:
 
 COLUMNS = [f.name for f in fields(MapRow)]
 
+STATUSES = ("auto", "manual", "off")
+
 
 def load_mapping(path: Path) -> Dict[Key, MapRow]:
+    """Rows keyed by (race, party). Tolerates Excel's byte-order mark and stray spaces or case. A blank status
+    means auto; an unknown one is an error, because a mistyped "manual" must never let discovery overwrite a pin."""
     if not path.exists():
         return {}
-    with path.open(newline="", encoding="utf-8") as fh:
-        rows = [MapRow(**{c: (r.get(c) or "") for c in COLUMNS}) for r in csv.DictReader(fh)]
-    rows = [r if r.status in ("auto", "manual", "off") else MapRow(r.race, r.party, r.kalshi, r.poly, "auto", r.note)
-            for r in rows]
-    return {(r.race, r.party): r for r in rows}
+    out: Dict[Key, MapRow] = {}
+    with path.open(newline="", encoding="utf-8-sig") as fh:
+        for r in csv.DictReader(fh):
+            v = {c: (r.get(c) or "").strip() for c in COLUMNS}
+            v["race"], v["party"] = v["race"].upper(), v["party"].upper()
+            v["status"] = v["status"].lower() or "auto"
+            if not v["race"] or not v["party"]:
+                continue
+            if v["status"] not in STATUSES:
+                raise ValueError(f"{path}: row {v['race']}/{v['party']} has status {v['status']!r}; "
+                                 f"use auto, manual or off")
+            out[(v["race"], v["party"])] = MapRow(**v)
+    return out
 
 
 def save_mapping(path: Path, rows: Iterable[MapRow]) -> None:
+    """Write through a temporary file, so a crash mid-write never loses hand-edited rows."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="", encoding="utf-8") as fh:
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=COLUMNS)
         w.writeheader()
         for r in sorted(rows, key=lambda r: (r.race, r.party)):
             w.writerow(asdict(r))
+    os.replace(tmp, path)
 
 
 def by_race(mapping: Dict[Key, MapRow]) -> Dict[str, List[MapRow]]:
@@ -68,14 +84,13 @@ def merge(existing: Dict[Key, MapRow], kalshi: Dict[Key, str], poly: Dict[Key, s
     return out
 
 
+_PARTY_PATTERNS = (("D", r"\(D\)|\bDemocrat"), ("R", r"\(R\)|\bRepublican"), ("I", r"\(I\)|\bIndependent"))
+
+
 def party_of(text: str) -> Optional[str]:
-    if re.search(r"\(D\)|\bDemocrat", text, re.IGNORECASE):
-        return "D"
-    if re.search(r"\(R\)|\bRepublican", text, re.IGNORECASE):
-        return "R"
-    if re.search(r"\(I\)|\bIndependent", text, re.IGNORECASE):
-        return "I"
-    return None
+    """The one party a text names, or None when it names none or several (never guess between two)."""
+    found = {code for code, pattern in _PARTY_PATTERNS if re.search(pattern, text, re.IGNORECASE)}
+    return found.pop() if len(found) == 1 else None
 
 
 # ---- Kalshi ----
@@ -136,9 +151,9 @@ def discover_kalshi(client: KalshiClient, races: Iterable[str]) -> Dict[Key, str
 # ---- Polymarket ----
 
 def poly_race_key(slug: str) -> Optional[str]:
-    if slug.startswith("which-party-will-win-the-senate-in-2026"):
+    if re.fullmatch(r"which-party-will-win-the-senate-in-2026(?:-\d+)?", slug):
         return "CH-SENATE"
-    if slug.startswith("which-party-will-win-the-house-in-2026"):
+    if re.fullmatch(r"which-party-will-win-the-house-in-2026(?:-\d+)?", slug):
         return "CH-HOUSE"
     m = (re.fullmatch(r"([a-z]{2})-(\d{1,2}|al)-house-election-winner(?:-\d+)?", slug)
          or re.fullmatch(r"which-party-will-win-the-house-race-for-the-([a-z]{2})-(\d{1,2}|al)-seat(?:-\d+)?", slug))
