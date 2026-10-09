@@ -140,18 +140,30 @@ def test_kalshi_discovery_still_retries():
     assert k.series_tickers() == ["SENATETX"] and route.call_count == 3 and sleeps == [1.0, 2.0]
 
 
+@respx.mock
+def test_kalshi_discovery_gives_up_after_four_attempts():
+    route = respx.get(f"{KBASE}/series").mock(return_value=httpx.Response(503))
+    sleeps = []
+    k = KalshiClient(http=httpx.Client(base_url=KBASE), clock=lambda: 1000.0, sleep=sleeps.append)
+    with pytest.raises(httpx.HTTPStatusError):
+        k.series_tickers()
+    assert route.call_count == 4 and sleeps == [1.0, 2.0, 4.0]  # no wait after the last attempt
+
+
 def poly_outage(request):
     token = json.loads(request.content)[0]["token_id"]
     if token.startswith("slow"):
         raise httpx.ReadTimeout("timed out", request=request)
     if token.startswith("busy"):
         return httpx.Response(429, text="slow down")
+    if token.startswith("dead"):
+        return httpx.Response(503, text="unavailable")
     return poly_reply(request)
 
 
 @respx.mock
-@pytest.mark.parametrize("down", ["slow", "busy"])
-def test_poly_stops_at_a_timeout_or_429(monkeypatch, down):
+@pytest.mark.parametrize("down", ["slow", "busy", "dead"])
+def test_poly_stops_at_a_timeout_429_or_5xx(monkeypatch, down):
     monkeypatch.setattr(polymarket, "CHUNK", 1)
     route = respx.post(f"{CLOB}/books").mock(side_effect=poly_outage)
     p = PolyClient(gamma=httpx.Client(base_url=GAMMA), clob=httpx.Client(base_url=CLOB), clock=lambda: 5.0)

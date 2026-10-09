@@ -32,7 +32,7 @@ class KalshiClient:
         self.clock = clock
         self.sleep = sleep
 
-    def _get(self, path: str, attempts: int = 4, **params: Any) -> Dict[str, Any]:
+    def _get(self, path: str, *, attempts: int = 4, **params: Any) -> Dict[str, Any]:
         """Retries a 429 or 5xx with back-off. Price reads use one attempt: the engine retries the source later."""
         for attempt in range(attempts):
             r = self.http.get(path, params={k: v for k, v in params.items() if v is not None})
