@@ -1,0 +1,161 @@
+from dataclasses import replace
+
+import pytest
+
+from sigbot.config import load_settings
+from sigbot.ledger import Ledger
+from sigbot.ledger_types import Fill, Intent
+from sigbot.paper import PaperExecutor
+from sigbot.risk import RiskManager, RiskState
+from sigbot.sig.models import Book, Level
+from sigbot.store import Store
+
+CFG = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "KILL_FILE": "does-not-exist.KILL"})
+PARTY = {"d": "D", "r": "R", "d2": "D", "r2": "R"}
+
+
+def ledger(cash=100_000.0):
+    return Ledger(Store(":memory:"), "paper", cash)
+
+
+def state(cash=100_000.0, equity=100_000.0, start=100_000.0, paused=False):
+    return RiskState(cash, equity, start, paused)
+
+
+def conv(ex="d", qty=1000, limit=0.5, side="yes", race="S-TX", action="buy"):
+    return Intent("conv", race, ex, side, action, qty, limit, "conv-entry" if action == "buy" else "conv-exit")
+
+
+def test_exits_pass_when_paused_entries_do_not():
+    rm = RiskManager(CFG, ledger(), PARTY)
+    out, notes = rm.approve([conv(), conv(action="sell")], state(paused=True))
+    assert [i.action for i in out] == ["sell"] and notes == ["paused: no new entries"]
+
+
+def test_daily_loss_stop():
+    rm = RiskManager(CFG, ledger(), PARTY)
+    out, notes = rm.approve([conv()], state(equity=96_000, start=100_000))
+    assert out == [] and "loss stop" in notes[0]
+
+
+def test_race_cap_shrinks_order():
+    rm = RiskManager(CFG, ledger(), PARTY)  # deploy cap 40k → race cap 3,200
+    out, _ = rm.approve([conv(qty=10_000, limit=0.5)], state())
+    assert out[0].qty == 6400
+
+
+def test_cash_floor():
+    rm = RiskManager(CFG, ledger(), PARTY)
+    out, notes = rm.approve([conv(qty=1000, limit=0.5)], state(cash=20_100))
+    assert out[0].qty == 200
+    out, notes = rm.approve([conv(qty=1000, limit=0.5)], state(cash=20_005))
+    assert out == [] and "no room" in notes[0]
+
+
+def test_net_direction_cap():
+    led = ledger()
+    for n, race in enumerate(["S-A", "S-B", "S-C", "S-D"]):
+        led.apply(Fill(0, "paper", "conv", race, "d2", "yes", "buy", 5000, 0.48, "x"))  # 9,600 on D
+    rm = RiskManager(CFG, led, PARTY)  # net cap 10,000
+    out, _ = rm.approve([conv(qty=2000, limit=0.5, race="S-TX")], state())
+    assert out[0].qty == 800  # only 400 more on D
+    out, _ = rm.approve([conv(ex="r", qty=2000, limit=0.5, race="S-TX")], state())
+    assert out[0].qty == 2000  # an R bet reduces the net: allowed in full
+
+
+def test_arb_legs_scaled_together():
+    rm = RiskManager(CFG, ledger(), PARTY)
+    legs = [Intent("arb", "S-TX", "d", "no", "buy", 5000, 0.40, "arb-entry", "arb:S-TX"),
+            Intent("arb", "S-TX", "r", "no", "buy", 5000, 0.59, "arb-entry", "arb:S-TX")]
+    out, _ = rm.approve(legs, state())
+    assert [i.qty for i in out] == [3232, 3232]  # race cap 3,200 / 0.99 per set
+
+
+def book(ex, bids, asks):
+    return Book(ex, tuple(Level(p, q) for p, q in bids), tuple(Level(p, q) for p, q in asks))
+
+
+def test_paper_fills_walk_and_deplete_book():
+    led = ledger(1000.0)
+    ex = PaperExecutor(led, clock=lambda: 7.0)
+    books = {"d": book("d", [(0.55, 100)], [(0.58, 100), (0.59, 100), (0.61, 100)])}
+    fills = ex.execute([conv(qty=150, limit=0.59), conv(qty=100, limit=0.59)], books)
+    assert [(f.qty, f.price) for f in fills] == [(150, pytest.approx((100 * 0.58 + 50 * 0.59) / 150)), (50, 0.59)]
+    assert led.of("conv")[0].qty == 200
+    assert led.cash == pytest.approx(1000 - 58 - 29.5 - 29.5)
+
+
+def test_paper_no_side_and_sells():
+    led = ledger(1000.0)
+    ex = PaperExecutor(led)
+    books = {"d": book("d", [(0.60, 100)], [(0.62, 100)])}
+    buy = ex.execute([conv(side="no", qty=50, limit=0.40)], books)
+    assert (buy[0].qty, buy[0].price) == (50, 0.40)  # buy NO hits the 0.60 YES bid
+    sell = ex.execute([conv(side="no", action="sell", qty=50, limit=0.38)], books)
+    assert (sell[0].qty, sell[0].price) == (50, 0.38)  # sell NO lifts the 0.62 YES ask
+    assert led.holdings == {}
+
+
+def test_paper_basket_fills_equal_sets():
+    led = ledger(10_000.0)
+    books = {"d": book("d", [(0.62, 300)], []), "r": book("r", [(0.41, 100)], [])}
+    legs = [Intent("arb", "S-TX", "d", "no", "buy", 200, 0.38, "arb-entry", "arb:S-TX"),
+            Intent("arb", "S-TX", "r", "no", "buy", 200, 0.59, "arb-entry", "arb:S-TX")]
+    fills = PaperExecutor(led).execute(legs, books)
+    assert [f.qty for f in fills] == [100, 100]
+
+
+def test_paper_skips_when_nothing_within_limit():
+    led = ledger(1000.0)
+    fills = PaperExecutor(led).execute([conv(qty=10, limit=0.50)], {"d": book("d", [], [(0.58, 100)])})
+    assert fills == [] and led.holdings == {}
+
+
+def test_arb_cap_and_deploy_cap():
+    led = ledger()
+    for n, race in enumerate(["S-A", "S-B", "S-C"]):
+        led.apply(Fill(0, "paper", "arb", race, f"x{n}", "no", "buy", 7000, 0.5, "arb-entry"))  # 10,500 in baskets
+    rm = RiskManager(CFG, led, PARTY)  # arb cap 12,000, race cap 3,200
+    legs = [Intent("arb", "S-TX", "d", "no", "buy", 5000, 0.40, "arb-entry", "arb:S-TX"),
+            Intent("arb", "S-TX", "r", "no", "buy", 5000, 0.59, "arb-entry", "arb:S-TX")]
+    out, _ = rm.approve(legs, state())
+    assert [i.qty for i in out] == [1515, 1515]  # 1,500 of arb room / 0.99 per set
+    led2 = ledger()
+    for n in range(10):
+        led2.apply(Fill(0, "paper", "conv", f"S-{n}", f"y{n}", "yes", "buy", 7800, 0.5, "x"))  # 39,000 at work
+    out, notes = RiskManager(CFG, led2, PARTY).approve([conv(qty=10_000, limit=0.5)], state())
+    assert out[0].qty == 2000  # 1,000 left under the 40,000 deploy cap
+
+
+def test_kill_file_blocks_entries(tmp_path):
+    kill = tmp_path / "KILL"
+    kill.write_text("")
+    cfg = replace(CFG, kill_file=kill)
+    out, notes = RiskManager(cfg, ledger(), PARTY).approve([conv(), conv(action="sell")], state())
+    assert [i.action for i in out] == ["sell"] and notes == ["paused: no new entries"]
+
+
+def test_group_dropped_when_scaled_below_min_order():
+    led = ledger()
+    led.apply(Fill(0, "paper", "conv", "S-TX", "d", "yes", "buy", 6380, 0.5, "x"))  # 3,190 of the 3,200 race cap
+    out, notes = RiskManager(CFG, led, PARTY).approve([conv(qty=1000, limit=0.5)], state())
+    assert out == [] and "no room" in notes[0]
+
+
+def test_paper_basket_with_a_missing_book_fills_nothing():
+    led = ledger(10_000.0)
+    legs = [Intent("arb", "S-TX", "d", "no", "buy", 100, 0.38, "arb-entry", "arb:S-TX"),
+            Intent("arb", "S-TX", "r", "no", "buy", 100, 0.59, "arb-entry", "arb:S-TX")]
+    assert PaperExecutor(led).execute(legs, {"d": book("d", [(0.62, 300)], [])}) == []
+    assert led.holdings == {}
+
+
+def test_paper_fill_is_checked_one_cycle_later():
+    led = ledger(1000.0)
+    ex = PaperExecutor(led, clock=lambda: 1.0)
+    ex.execute([conv(qty=10, limit=0.59)], {"d": book("d", [], [(0.58, 100)])})
+    from sigbot.sig.models import Quote
+    assert ex.check_fills({"d": Quote("d", "m", 0.55, 0.58, None)}, 2.0) == 0  # still there
+    ex.execute([conv(qty=10, limit=0.59)], {"d": book("d", [], [(0.58, 100)])})
+    assert ex.check_fills({"d": Quote("d", "m", 0.55, 0.60, None)}, 3.0) == 1  # gone: contested
+    assert led.store.paper_checks() == (1, 2)
