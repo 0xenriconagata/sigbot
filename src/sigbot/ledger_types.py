@@ -1,0 +1,75 @@
+"""Records shared by the store, the ledger, the strategies and the executors."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional
+
+
+@dataclass
+class Holding:
+    """Shares of one side of one exchange, owned by one strategy."""
+    strategy: str  # "arb" | "conv"
+    race: str
+    exchange_id: str
+    side: str  # "yes" | "no"
+    qty: float
+    cost: float  # total paid for the shares still held
+    half_taken: bool = False
+    opened_at: float = 0.0
+    fair_entry: Optional[float] = None  # fair value of this side when bought (stops are anchored to it)
+
+    @property
+    def avg(self) -> float:
+        return self.cost / self.qty if self.qty else 0.0
+
+    @property
+    def key(self):
+        return (self.strategy, self.race, self.exchange_id, self.side)
+
+
+@dataclass(frozen=True)
+class Fill:
+    ts: float
+    mode: str
+    strategy: str
+    race: str
+    exchange_id: str
+    side: str
+    action: str  # "buy" | "sell"
+    qty: float
+    price: float  # side-relative average price
+    reason: str
+    order_id: Optional[str] = None
+    fair: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class Intent:
+    """An order a strategy wants. `limit` is the worst side-relative price it accepts."""
+    strategy: str
+    race: str
+    exchange_id: str
+    side: str
+    action: str
+    qty: int
+    limit: float
+    reason: str  # arb-entry | arb-exit | conv-entry | conv-half | conv-exit | conv-stop
+    group: str = ""  # legs of one basket share a group: filled together or not at all
+    fair: Optional[float] = None  # fair value of the side bought (conv entries)
+
+    @property
+    def is_entry(self) -> bool:
+        return self.action == "buy"
+
+    @property
+    def max_cost(self) -> float:
+        return self.qty * self.limit
+
+
+def direction(party: Optional[str], side: str) -> int:
+    """+1 if the position wins when Democrats win, −1 for Republicans, 0 otherwise."""
+    if party == "D":
+        return 1 if side == "yes" else -1
+    if party == "R":
+        return -1 if side == "yes" else 1
+    return 0

@@ -1,0 +1,153 @@
+"""SQLite store: market history for later analysis, plus the bot's own ledger (holdings, cash, fills).
+
+`mode` ("paper" or "live") keeps practice records apart from real ones.
+"""
+from __future__ import annotations
+
+import sqlite3
+import threading
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Tuple
+
+from .ledger_types import Fill, Holding
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sig_quotes (ts REAL, exchange_id TEXT, bid REAL, ask REAL, last REAL);
+CREATE INDEX IF NOT EXISTS sig_quotes_ex ON sig_quotes (exchange_id, ts);
+CREATE TABLE IF NOT EXISTS ref_quotes (ts REAL, source TEXT, key TEXT, bid REAL, ask REAL, depth REAL);
+CREATE INDEX IF NOT EXISTS ref_quotes_key ON ref_quotes (key, ts);
+CREATE TABLE IF NOT EXISTS fair_values (ts REAL, race TEXT, party TEXT, p REAL, uncertainty REAL, sources TEXT);
+CREATE TABLE IF NOT EXISTS fills (ts REAL, mode TEXT, strategy TEXT, race TEXT, exchange_id TEXT, side TEXT,
+                                  action TEXT, qty REAL, price REAL, reason TEXT, order_id TEXT, fair REAL);
+CREATE TABLE IF NOT EXISTS holdings (mode TEXT, strategy TEXT, race TEXT, exchange_id TEXT, side TEXT, qty REAL,
+                                     cost REAL, half_taken INTEGER, opened_at REAL, fair_entry REAL,
+                                     PRIMARY KEY (mode, strategy, race, exchange_id, side));
+CREATE TABLE IF NOT EXISTS paper_checks (ts REAL, exchange_id TEXT, side TEXT, action TEXT, price REAL,
+                                         contested INTEGER);
+CREATE TABLE IF NOT EXISTS cash (mode TEXT PRIMARY KEY, amount REAL);
+CREATE TABLE IF NOT EXISTS equity (ts REAL, mode TEXT, cash REAL, holdings REAL, equity REAL);
+CREATE TABLE IF NOT EXISTS events (ts REAL, level TEXT, kind TEXT, message TEXT);
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+"""
+
+
+class Store:
+    def __init__(self, path: Path):
+        if str(path) != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(str(path), check_same_thread=False)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.executescript(SCHEMA)
+        self._lock = threading.Lock()
+        self._last_sig: Dict[str, Tuple] = {}
+        self._last_ref: Dict[str, Tuple] = {}
+
+    def _write(self, sql: str, rows: Iterable[Tuple]) -> None:
+        rows = list(rows)
+        if not rows:
+            return
+        with self._lock:
+            self.db.executemany(sql, rows)
+            self.db.commit()
+
+    # ---- market history (only changes are stored) ----
+
+    def record_sig_quotes(self, ts: float, quotes: Iterable) -> None:
+        rows = []
+        for q in quotes:
+            v = (q.bid, q.ask, q.last)
+            if self._last_sig.get(q.exchange_id) != v:
+                self._last_sig[q.exchange_id] = v
+                rows.append((ts, q.exchange_id, *v))
+        self._write("INSERT INTO sig_quotes VALUES (?,?,?,?,?)", rows)
+
+    def record_ref_quotes(self, quotes: Iterable) -> None:
+        rows = []
+        for q in quotes:
+            v = (q.bid, q.ask)
+            if self._last_ref.get(q.key) != v:
+                self._last_ref[q.key] = v
+                rows.append((q.fetched_at, q.source, q.key, q.bid, q.ask, q.depth))
+        self._write("INSERT INTO ref_quotes VALUES (?,?,?,?,?,?)", rows)
+
+    def record_fair(self, ts: float, fair_values: Iterable) -> None:
+        self._write("INSERT INTO fair_values VALUES (?,?,?,?,?,?)",
+                    [(ts, fv.race, party, p, fv.uncertainty, "+".join(fv.sources))
+                     for fv in fair_values for party, p in fv.probs.items()])
+
+    def record_equity(self, ts: float, mode: str, cash: float, holdings: float) -> None:
+        self._write("INSERT INTO equity VALUES (?,?,?,?,?)", [(ts, mode, cash, holdings, cash + holdings)])
+
+    def record_event(self, ts: float, level: str, kind: str, message: str) -> None:
+        self._write("INSERT INTO events VALUES (?,?,?,?)", [(ts, level, kind, message)])
+
+    # ---- ledger ----
+
+    def record_fill(self, f: Fill) -> None:
+        self._write("INSERT INTO fills VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    [(f.ts, f.mode, f.strategy, f.race, f.exchange_id, f.side, f.action, f.qty, f.price, f.reason,
+                      f.order_id, f.fair)])
+
+    def record_paper_check(self, ts: float, exchange_id: str, side: str, action: str, price: float,
+                           contested: bool) -> None:
+        self._write("INSERT INTO paper_checks VALUES (?,?,?,?,?,?)",
+                    [(ts, exchange_id, side, action, price, int(contested))])
+
+    def paper_checks(self) -> Tuple[int, int]:
+        """(contested, total) paper fills checked one cycle later."""
+        with self._lock:
+            row = self.db.execute("SELECT COALESCE(SUM(contested), 0), COUNT(*) FROM paper_checks").fetchone()
+        return int(row[0]), int(row[1])
+
+    def save_holding(self, mode: str, h: Holding) -> None:
+        self._write("INSERT OR REPLACE INTO holdings VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    [(mode, h.strategy, h.race, h.exchange_id, h.side, h.qty, h.cost, int(h.half_taken),
+                      h.opened_at, h.fair_entry)])
+
+    def delete_holding(self, mode: str, h: Holding) -> None:
+        self._write("DELETE FROM holdings WHERE mode=? AND strategy=? AND race=? AND exchange_id=? AND side=?",
+                    [(mode, h.strategy, h.race, h.exchange_id, h.side)])
+
+    def load_holdings(self, mode: str) -> List[Holding]:
+        with self._lock:
+            rows = self.db.execute("SELECT strategy, race, exchange_id, side, qty, cost, half_taken, opened_at, "
+                                   "fair_entry FROM holdings WHERE mode=?", (mode,)).fetchall()
+        return [Holding(s, r, e, sd, q, c, bool(ht), oa, fe) for s, r, e, sd, q, c, ht, oa, fe in rows]
+
+    def get_cash(self, mode: str) -> Optional[float]:
+        with self._lock:
+            row = self.db.execute("SELECT amount FROM cash WHERE mode=?", (mode,)).fetchone()
+        return None if row is None else float(row[0])
+
+    def set_cash(self, mode: str, amount: float) -> None:
+        self._write("INSERT OR REPLACE INTO cash VALUES (?,?)", [(mode, amount)])
+
+    def fills(self, mode: str, since: float = 0.0) -> List[Fill]:
+        with self._lock:
+            rows = self.db.execute("SELECT ts, mode, strategy, race, exchange_id, side, action, qty, price, reason, "
+                                   "order_id, fair FROM fills WHERE mode=? AND ts>=? ORDER BY ts",
+                                   (mode, since)).fetchall()
+        return [Fill(*r) for r in rows]
+
+    def get_kv(self, key: str) -> Optional[str]:
+        with self._lock:
+            row = self.db.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+        return None if row is None else str(row[0])
+
+    def set_kv(self, key: str, value: str) -> None:
+        self._write("INSERT OR REPLACE INTO kv VALUES (?,?)", [(key, value)])
+
+    def sig_series(self, exchange_id: str) -> List[Tuple[float, Optional[float], Optional[float]]]:
+        with self._lock:
+            return self.db.execute("SELECT ts, bid, ask FROM sig_quotes WHERE exchange_id=? ORDER BY ts",
+                                   (exchange_id,)).fetchall()
+
+    def ref_series(self, key: str) -> List[Tuple[float, Optional[float], Optional[float]]]:
+        with self._lock:
+            return self.db.execute("SELECT ts, bid, ask FROM ref_quotes WHERE key=? ORDER BY ts", (key,)).fetchall()
+
+    def latest_equity(self, mode: str) -> Optional[Tuple[float, float, float]]:
+        with self._lock:
+            row = self.db.execute("SELECT ts, cash, equity FROM equity WHERE mode=? ORDER BY ts DESC LIMIT 1",
+                                  (mode,)).fetchone()
+        return None if row is None else (float(row[0]), float(row[1]), float(row[2]))
