@@ -1,0 +1,125 @@
+"""Telegram: alerts to your phone, and a few commands to control the bot remotely.
+
+Only messages from TELEGRAM_CHAT_ID are obeyed. Without a token the bot just logs.
+Commands: /status  /pause (no new entries; exits go on)  /resume  /stop (pause + pull resting orders)
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from typing import Callable, Dict, List, Optional, Tuple
+
+import httpx
+
+log = logging.getLogger(__name__)
+API = "https://api.telegram.org"
+
+
+class Control:
+    """Flags set from Telegram (another thread) and read by the engine."""
+
+    def __init__(self) -> None:
+        self.paused = False
+        self.stopped = False
+        self._cancel_requested = False
+        self._lock = threading.Lock()
+
+    def request_cancel(self) -> None:
+        with self._lock:
+            self._cancel_requested = True
+
+    def take_cancel(self) -> bool:
+        """True once per request; a request landing during the hand-over is never lost."""
+        with self._lock:
+            requested, self._cancel_requested = self._cancel_requested, False
+        return requested
+
+
+class Telegram:
+    def __init__(self, token: str, chat_id: str, http: Optional[httpx.Client] = None,
+                 clock: Callable[[], float] = time.time):
+        self.token = token
+        self.chat_id = str(chat_id)
+        self.enabled = bool(token and chat_id)
+        self.http = http or httpx.Client(timeout=35.0)  # long-poll
+        self.send_http = http or httpx.Client(timeout=5.0)  # a slow Telegram must not stall a trading cycle
+        self.clock = clock
+        self._last_alert: Dict[str, float] = {}
+
+    def redact(self, text: str) -> str:
+        """httpx error messages embed the URL, which holds the bot token: never let it reach a log."""
+        return text.replace(self.token, "<token>") if self.token else text
+
+    def send(self, text: str) -> None:
+        log.info("notify: %s", text)
+        if not self.enabled:
+            return
+        try:
+            r = self.send_http.post(f"{API}/bot{self.token}/sendMessage",
+                                    json={"chat_id": self.chat_id, "text": text[:4000]})
+            if r.status_code >= 400:
+                log.warning("telegram send failed: HTTP %s", r.status_code)
+        except httpx.HTTPError as e:
+            log.warning("telegram send failed: %s", self.redact(str(e)))
+
+    def alert(self, kind: str, text: str, every: float = 600.0) -> None:
+        """Send at most one alert of each kind per `every` seconds."""
+        now = self.clock()
+        if now - self._last_alert.get(kind, -1e18) < every:
+            return
+        self._last_alert[kind] = now
+        self.send(text)
+
+    def poll(self, offset: int, timeout: int = 25) -> Tuple[List[Tuple[str, str]], int]:
+        """New (chat id, text) messages and the next offset."""
+        r = self.http.get(f"{API}/bot{self.token}/getUpdates", params={"offset": offset, "timeout": timeout})
+        r.raise_for_status()
+        out = []
+        for u in r.json().get("result") or []:
+            offset = max(offset, int(u["update_id"]) + 1)
+            msg = u.get("message") or {}
+            if msg.get("text"):
+                out.append((str(msg.get("chat", {}).get("id")), str(msg["text"])))
+        return out, offset
+
+
+def handle_command(text: str, control: Control, status: Callable[[], str]) -> str:
+    cmd = text.strip().split()[0].lower().split("@")[0] if text.strip() else ""
+    if cmd == "/status":
+        return status()
+    if cmd == "/pause":
+        control.paused = True
+        return "Paused: no new entries. Exits continue. /resume to restart."
+    if cmd == "/resume":
+        control.paused = control.stopped = False
+        return "Resumed."
+    if cmd == "/stop":
+        control.paused = control.stopped = True
+        control.request_cancel()
+        return "Stopped: no new entries, resting orders pulled. /resume to restart."
+    return "Commands: /status /pause /resume /stop"
+
+
+class CommandListener(threading.Thread):
+    def __init__(self, tg: Telegram, control: Control, status: Callable[[], str],
+                 sleep: Callable[[float], None] = time.sleep):
+        super().__init__(daemon=True, name="telegram")
+        self.tg, self.control, self.status, self.sleep = tg, control, status, sleep
+        self.offset = 0
+
+    def step(self) -> None:
+        messages, self.offset = self.tg.poll(self.offset)
+        for chat, text in messages:
+            if chat != self.tg.chat_id:
+                log.warning("ignored telegram message from chat %s", chat)
+                continue
+            self.tg.send(handle_command(text, self.control, self.status))
+
+    def run(self) -> None:
+        while self.tg.enabled:
+            try:
+                self.step()
+            except Exception as e:  # keep listening whatever happens
+                log.warning("telegram poll failed: %s: %s", type(e).__name__, self.tg.redact(str(e)))
+                self.sleep(5)
