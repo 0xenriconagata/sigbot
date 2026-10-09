@@ -5,11 +5,12 @@ unconditional probability, so mids are NOT scaled up when they sum to less than 
 is an unlisted candidate); they are only scaled down when they sum to more than 1 (overround).
 A source is used only when every mapped party has a usable quote (spread ≤ REF_MAX_SPREAD, enough
 depth, fresh) and the listed parties hold at least 1 − REF_MAX_OTHER of the probability. A long
-shot with no bid but an ask ≤ 0.05 counts as mid = ask / 2.
-Blend: log-odds average weighted by 1 / spread², no source above 70%. Uncertainty: the widest
-half-spread plus half the disagreement between sources, + 0.01 when only one source is usable.
-Sources disagreeing by more than REF_MAX_DISAGREE usually means a mapping mistake, so no fair
-value is given.
+shot with no bid but an ask ≤ 0.05 counts as mid = ask / 2 with spread ask / 2 (and a bid ≥ 0.95
+with no ask as mid (1 + bid) / 2); a crossed or non-finite quote is unusable.
+Blend: log-odds average weighted by 1 / spread² (spreads floored at 0.01), with no source above
+70% of the weight. Uncertainty: the widest half-spread plus half the disagreement between sources,
++ 0.01 when only one source is usable. Sources disagreeing by more than REF_MAX_DISAGREE usually
+means a mapping mistake, so no fair value is given.
 """
 from __future__ import annotations
 
@@ -44,12 +45,16 @@ def sigmoid(x: float) -> float:
 
 
 def _mid_spread(q: RefQuote) -> Optional[Tuple[float, float]]:
+    """(mid, spread) of one quote, or None when it says nothing usable. A one-sided long shot (or near-certainty)
+    counts half-way to 0 (or 1), with half that gap as its spread."""
+    if any(p is not None and not math.isfinite(p) for p in (q.bid, q.ask)):
+        return None
     if q.bid is not None and q.ask is not None:
-        return (q.bid + q.ask) / 2, q.ask - q.bid
+        return ((q.bid + q.ask) / 2, q.ask - q.bid) if q.bid <= q.ask else None
     if q.bid is None and q.ask is not None and q.ask <= 0.05:
-        return q.ask / 2, q.ask
+        return q.ask / 2, q.ask / 2
     if q.ask is None and q.bid is not None and q.bid >= 0.95:
-        return (q.bid + 1) / 2, 1 - q.bid
+        return (q.bid + 1) / 2, (1 - q.bid) / 2
     return None
 
 
@@ -78,9 +83,27 @@ def source_probs(rows: Sequence[MapRow], quotes: Mapping[str, RefQuote], source:
     return probs, widest, oldest
 
 
+def capped_shares(weights: Dict[str, float], cap: float = 0.7) -> Dict[str, float]:
+    """Weights normalised to sum to 1 with no source above `cap`; any excess goes to the others in proportion."""
+    total = sum(weights.values())
+    shares = {s: w / total for s, w in weights.items()}
+    if len(shares) < 2:
+        return shares
+    fixed: Dict[str, float] = {}
+    while True:
+        free = {s: v for s, v in shares.items() if s not in fixed}
+        if not free:
+            return fixed
+        scale = (1 - sum(fixed.values())) / sum(free.values())
+        over = [s for s, v in free.items() if v * scale > cap + 1e-12]
+        if not over:
+            return {**fixed, **{s: v * scale for s, v in free.items()}}
+        fixed.update({s: cap for s in over})
+
+
 def fair_value(race: str, rows: Sequence[MapRow], quotes: Mapping[str, RefQuote], now: float,
                cfg: Settings) -> Optional[FairValue]:
-    rows = [r for r in rows if r.status != "off"]
+    rows = [r for r in rows if r.status != "off" and r.race == race]
     got = {}
     for s in SOURCES:
         sp = source_probs(rows, quotes, s, cfg)
@@ -94,12 +117,9 @@ def fair_value(race: str, rows: Sequence[MapRow], quotes: Mapping[str, RefQuote]
     disagreement = max(max(v[0][p] for v in got.values()) - min(v[0][p] for v in got.values()) for p in parties)
     if disagreement > cfg.ref_max_disagree:
         return None
-    weights = {s: 1 / max(v[1], 0.01) ** 2 for s, v in got.items()}
-    total_w = sum(weights.values())
-    if len(weights) > 1:  # no single source dominates: a one-tick Polymarket book is not worth 10× Kalshi
-        weights = {s: min(w, 0.7 * total_w) for s, w in weights.items()}
-        total_w = sum(weights.values())
-    probs = {p: sigmoid(sum(weights[s] * logit(got[s][0][p]) for s in got) / total_w) for p in parties}
+    # 1/spread² weights (spreads floored at 0.01, so a one-tick book is not infinitely precise), capped at 70% each
+    shares = capped_shares({s: 1 / max(v[1], 0.01) ** 2 for s, v in got.items()})
+    probs = {p: sigmoid(sum(shares[s] * logit(got[s][0][p]) for s in got)) for p in parties}
     norm = sum(probs.values())
     if norm > 1:
         probs = {p: v / norm for p, v in probs.items()}

@@ -1,7 +1,7 @@
 import pytest
 
 from sigbot.config import load_settings
-from sigbot.fair import fair_value, source_probs
+from sigbot.fair import capped_shares, fair_value, logit, sigmoid, source_probs
 from sigbot.refs.mapping import MapRow
 from sigbot.refs.models import RefQuote
 
@@ -90,5 +90,32 @@ def test_one_tick_polymarket_book_cannot_dominate_kalshi():
     quotes = {"KD": kq("KD", 0.60, 0.62), "KR": kq("KR", 0.38, 0.40),  # 2-cent spreads
               "PD": pq("PD", 0.655, 0.66), "PR": pq("PR", 0.34, 0.345)}  # half-cent spreads, 5.5 pts higher
     fv = fair_value("S-TX", ROWS, quotes, NOW, CFG)
-    # with 1/spread² alone Polymarket would carry 94% of the weight; capped at 70% the blend stays nearer Kalshi
-    assert 0.63 < fv.probs["D"] < 0.65
+    # 1/spread² gives Polymarket 80% (its 0.005 spread is floored at 0.01); the cap holds it to 70%
+    assert fv.probs["D"] == pytest.approx(sigmoid(0.3 * logit(0.61) + 0.7 * logit(0.6575)), abs=1e-4)
+
+
+def test_capped_shares():
+    assert capped_shares({"a": 16.0, "b": 1.0}) == {"a": pytest.approx(0.7), "b": pytest.approx(0.3)}
+    assert capped_shares({"a": 1.0, "b": 1.0}) == {"a": pytest.approx(0.5), "b": pytest.approx(0.5)}
+    assert capped_shares({"a": 3.0}) == {"a": pytest.approx(1.0)}
+
+
+@pytest.mark.parametrize("ask", [0.045, 0.05])
+def test_long_shot_up_to_five_cents_is_usable(ask):
+    rows = [MapRow("S-NE", "D", "", "PD"), MapRow("S-NE", "R", "", "PR"), MapRow("S-NE", "I", "", "PI")]
+    quotes = {"PD": pq("PD", None, ask), "PR": pq("PR", 0.70, 0.71), "PI": pq("PI", 0.26, 0.27)}
+    probs, widest, _ = source_probs(rows, quotes, "poly", CFG)
+    assert probs["D"] == pytest.approx(ask / 2) and widest == pytest.approx(ask / 2)
+
+
+def test_crossed_or_nan_quotes_are_unusable():
+    crossed = {"KD": kq("KD", 0.66, 0.60), "KR": kq("KR", 0.36, 0.37)}
+    assert source_probs(ROWS, crossed, "kalshi", CFG) is None
+    nan = {"KD": kq("KD", float("nan"), 0.63), "KR": kq("KR", 0.36, 0.37)}
+    assert source_probs(ROWS, nan, "kalshi", CFG) is None
+
+
+def test_rows_of_other_races_are_ignored():
+    rows = ROWS + [MapRow("S-OH", "I", "KI", "")]
+    quotes = {"KD": kq("KD", 0.62, 0.63), "KR": kq("KR", 0.36, 0.37), "KI": kq("KI", 0.40, 0.41)}
+    assert set(fair_value("S-TX", rows, quotes, NOW, CFG).probs) == {"D", "R"}
