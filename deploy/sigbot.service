@@ -1,0 +1,22 @@
+[Unit]
+Description=sigbot - Susquehanna Predictions Cup trader
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sigbot
+WorkingDirectory=/opt/sigbot
+ExecStart=/opt/sigbot/.venv/bin/sigbot run
+Restart=always
+RestartSec=30
+Environment=PYTHONUNBUFFERED=1
+# The process holds an API key: no new privileges, read-only system, writes only under data/
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/sigbot/data
+
+[Install]
+WantedBy=multi-user.target
