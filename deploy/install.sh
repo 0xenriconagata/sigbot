@@ -3,8 +3,16 @@
 #   tar xzf sigbot.tgz -C /root/sigbot-src && cd /root/sigbot-src && bash deploy/install.sh
 set -euo pipefail
 
-apt-get update -q
-apt-get install -y -q python3-venv rsync
+# This copies the current folder to /opt/sigbot as root: make sure it is the unpacked project.
+cd "$(dirname "$0")/.."
+if [ ! -f pyproject.toml ] || [ ! -f deploy/sigbot.service ]; then
+  echo "Run this from the unpacked sigbot folder: bash deploy/install.sh" >&2
+  exit 1
+fi
+
+export DEBIAN_FRONTEND=noninteractive  # a fresh VM may still be running its first updates: wait for the lock
+apt-get -o DPkg::Lock::Timeout=300 update -q
+apt-get -o DPkg::Lock::Timeout=300 install -y -q python3-venv rsync
 timedatectl set-timezone UTC
 
 id sigbot >/dev/null 2>&1 || useradd --system --home-dir /opt/sigbot --shell /usr/sbin/nologin sigbot
@@ -14,8 +22,11 @@ rsync -a --delete --exclude .env --exclude data --exclude .venv --exclude .git .
 python3 -m venv /opt/sigbot/.venv
 /opt/sigbot/.venv/bin/pip install -q --upgrade pip
 /opt/sigbot/.venv/bin/pip install -q /opt/sigbot
-chown -R sigbot:sigbot /opt/sigbot
-if [ -f /opt/sigbot/.env ]; then chmod 600 /opt/sigbot/.env; fi
+# The code and the venv stay root's; the bot account owns only its data and its settings.
+chown -R root:root /opt/sigbot
+chown -R sigbot:sigbot /opt/sigbot/data
+chmod 700 /opt/sigbot/data
+if [ -f /opt/sigbot/.env ]; then chown sigbot:sigbot /opt/sigbot/.env && chmod 600 /opt/sigbot/.env; fi
 
 cp deploy/sigbot.service /etc/systemd/system/sigbot.service
 systemctl daemon-reload

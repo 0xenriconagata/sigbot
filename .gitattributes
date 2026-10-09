@@ -1,0 +1,3 @@
+# Keep LF everywhere: deploy/install.sh and the systemd unit run on Linux, and the server is installed
+# from a tarball of the working tree.
+* text=auto eol=lf

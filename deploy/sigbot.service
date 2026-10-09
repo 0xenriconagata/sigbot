@@ -10,13 +10,16 @@ WorkingDirectory=/opt/sigbot
 ExecStart=/opt/sigbot/.venv/bin/sigbot run
 Restart=always
 RestartSec=30
+# Exit code 2 is a configuration error (bad .env or mapping.csv): restarting cannot fix it, so stay stopped
+RestartPreventExitStatus=2
 Environment=PYTHONUNBUFFERED=1
-# The process holds an API key: no new privileges, read-only system, writes only under data/
+# The process holds an API key: no new privileges, read-only system, writes only under data/, private files
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/opt/sigbot/data
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target

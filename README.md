@@ -6,7 +6,8 @@ using the official Super Market API. Goal: a steady top-percentile finish with a
 It runs two strategies, both of which only take orders already on the book:
 
 - **Baskets (risk-free):** when a race's party markets have YES bids adding up to more than 1, buy NO on every
-  party. One of them must lose, so the basket pays at least `k − 1` per set. Sell it early once that locks in a profit.
+  party. One of them must lose, so the basket pays at least `k − 1` per set. Baskets are held to settlement, and
+  sold early only when selling beats holding.
 - **Fair value (short holds):** fair value = Kalshi + Polymarket prices (real money), blended. Buy when the
   tournament's price is more than ~2–4 points cheaper than fair; take half at half-way, the rest near fair; stop out
   if the fair value moves against the position.
@@ -16,9 +17,11 @@ against the real order book, and reports, but never sends an order. Live trading
 
 ## Run it on your PC (to try it)
 
+Commands are for PowerShell or Git Bash (not cmd.exe). On Linux/macOS use `.venv/bin/` instead of `.venv/Scripts/`.
+
 ```bash
 python -m venv .venv
-.venv/Scripts/python -m pip install -e ".[dev]"      # Linux/macOS: .venv/bin/python
+.venv/Scripts/python -m pip install -e ".[dev]"
 cp .env.example .env                                 # then fill in SIG_API_KEY and TOURNAMENT_SLUG
 .venv/Scripts/sigbot check        # key works? races found? titles not understood?
 .venv/Scripts/sigbot map          # match races to Kalshi + Polymarket -> data/mapping.csv
@@ -38,36 +41,71 @@ complete Predictions Cup registration (state/territory). `sigbot check` tells yo
 ## Run it 24/7 on a server
 
 1. Rent a small Ubuntu 24.04 server (1 vCPU / 1–2 GB is plenty), in or near the country you live in.
-2. On your PC, pack the code: `tar czf sigbot.tgz --exclude=.venv --exclude=data --exclude=.env .`
+2. On your PC, stop any `sigbot run` there (one bot per account: two would share the API budget and the Telegram
+   bot), then pack the code into the parent folder, so the archive never packs itself:
+   `tar czf ../sigbot.tgz --exclude=.venv --exclude=data --exclude=.env --exclude=.git --exclude=.superpowers .`
 3. Copy and install:
    ```bash
-   scp sigbot.tgz root@SERVER:/root/
+   scp ../sigbot.tgz root@SERVER:/root/
    ssh root@SERVER
-   mkdir -p /root/sigbot-src && tar xzf /root/sigbot.tgz -C /root/sigbot-src && cd /root/sigbot-src
-   bash deploy/install.sh
+   rm -rf /root/sigbot-src && mkdir -p /root/sigbot-src && tar xzf /root/sigbot.tgz -C /root/sigbot-src
+   cd /root/sigbot-src && bash deploy/install.sh
    ```
-4. Create the settings file on the server (`nano /opt/sigbot/.env`, same content as your local `.env`), then
-   `chown sigbot:sigbot /opt/sigbot/.env && chmod 600 /opt/sigbot/.env`.
-5. Build the mapping and start:
+4. Create the settings file on the server, private from the start, then fill it in (same content as your local
+   `.env`):
    ```bash
-   cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot check && sudo -u sigbot .venv/bin/sigbot map
+   [ -f /opt/sigbot/.env ] || install -m 600 -o sigbot -g sigbot /dev/null /opt/sigbot/.env
+   nano /opt/sigbot/.env
+   ```
+5. If you corrected `data/mapping.csv` on your PC (`status=manual` or `status=off` rows), copy it over before the
+   next step: on your PC `scp data/mapping.csv root@SERVER:/opt/sigbot/data/`, then on the server
+   `chown sigbot:sigbot /opt/sigbot/data/mapping.csv`. `map` keeps manual and off rows.
+6. Build and check the mapping, then start:
+   ```bash
+   cd /opt/sigbot
+   sudo -u sigbot .venv/bin/sigbot check
+   sudo -u sigbot .venv/bin/sigbot map
+   sudo -u sigbot .venv/bin/sigbot verify-map
    systemctl start sigbot && journalctl -u sigbot -f
    ```
-6. Updating later: repeat steps 2–3. Your `.env` and `data/` (database, mapping, KILL file) are never overwritten.
+7. Updating later: repeat steps 2–3 (the install restarts the bot). Your `.env` and `data/` (database, mapping,
+   KILL file) are never overwritten.
+
+### Day to day on the server
+
+Run `sigbot` commands as the `sigbot` user from `/opt/sigbot` (run as root, they could leave files in `data/` that
+the service cannot write):
+
+```bash
+systemctl status sigbot --no-pager         # running?
+journalctl -u sigbot -n 100 --no-pager     # recent log (also in /opt/sigbot/data/sigbot.log)
+cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot report
+cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot analyze
+```
+
+If the service stops with exit code 2, it found a configuration problem (a bad `.env` or `mapping.csv`) and will
+not restart by itself: the log says what is wrong. Fix it, then `systemctl start sigbot`.
 
 ## Telegram (alerts + remote control)
 
 1. In Telegram, message **@BotFather**, send `/newbot`, follow the prompts, copy the token into `TELEGRAM_TOKEN`.
-2. Send any message to your new bot, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` in a browser and copy
-   `"chat":{"id": ...}` into `TELEGRAM_CHAT_ID`.
-3. Restart the bot. Commands: `/status`, `/pause` (no new entries, exits go on), `/resume`, `/stop`.
+2. Before the bot is running (a running bot consumes the messages), send any message to your new bot in a private
+   chat, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` in a private browser window and copy
+   `"chat":{"id": ...}` into `TELEGRAM_CHAT_ID`. If the token is ever pasted anywhere else, replace it with
+   `/revoke` in @BotFather.
+3. Restart the bot (on the server: edit `/opt/sigbot/.env`, then `systemctl restart sigbot`). Commands: `/status`,
+   `/pause` (no new entries, exits go on), `/resume`, `/stop`.
    Only your chat id is obeyed. Use a private chat with the bot, not a group: in a group, every member could
    `/resume` or `/stop` it.
 
 ## Emergency stop
 
-- Telegram `/stop`, or on the server `touch /opt/sigbot/data/KILL` (no new entries while the file exists), or
-  `systemctl stop sigbot`.
+- Telegram `/stop` or `/pause`: immediate, but they last only until the bot restarts (a crash, a reboot or an
+  update).
+- A stop that survives restarts: `touch /opt/sigbot/data/KILL` on the server (no new entries while the file exists;
+  exits go on). `/resume` does not remove it; `rm /opt/sigbot/data/KILL` does.
+- `systemctl stop sigbot` stops the process. It starts again on a reboot or an update unless you also run
+  `systemctl disable sigbot`.
 
 ## Data credits
 
