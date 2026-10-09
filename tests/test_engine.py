@@ -238,12 +238,14 @@ def test_contested_paper_fills_are_recorded(world):
 def test_daily_summary_includes_smart_score(world):
     engine, api, ledger, now, _ = world
     engine.tick()
+    first_day = utc_day(now[0])
     sent = []
     engine.telegram.send = sent.append
     now[0] += 86_400
     engine.tick()
     assert any("Daily summary" in m and "Smart Score (global): 61.5" in m for m in sent)
-    assert ledger.store.get_kv("smart_score")
+    assert ledger.store.get_kv("smart_score")  # the latest
+    assert "61.5" in ledger.store.get_kv(f"smart_score:{first_day}")  # and kept for the day it summarises
 
 
 def test_a_bad_smart_score_reply_cannot_stop_the_midnight_roll(world):
@@ -366,6 +368,39 @@ def test_an_unchanged_book_is_not_bought_again_every_cycle(world):
         now[0] += CFG.sig_poll_s
     held = [h.qty for h in ledger.of("arb", "S-OH")]
     assert len(held) == 2 and max(held) <= 120  # never more sets than the book ever showed
+
+
+def test_the_loss_stop_alert_comes_once_per_utc_day_and_shows_in_status(world):
+    engine, api, ledger, now, _ = world
+    api.market_list = list(CATALOG.market_of_exchange.values())  # catalog refreshes keep the same races
+    engine.telegram = Telegram("", "", clock=engine.clock)
+    sent = []
+    engine.telegram.send = sent.append
+    set_market(api, "od", 0.53, 0.55)
+    set_market(api, "or", 0.50, 0.52)  # a basket on offer every cycle: an entry for the loss stop to refuse
+    engine.tick()
+    assert "LOSS-STOPPED" not in engine.status_text()
+    engine.day_start_equity = 200_000.0  # equity is now half of the day's baseline
+    for _ in range(4):
+        now[0] += 1800
+        engine.tick()
+    assert sum("Daily loss stop" in m for m in sent) == 1
+    assert "| LOSS-STOPPED" in engine.status_text()
+    now[0] += 86_400
+    engine.tick()  # a new day, a new baseline: no longer stopped
+    assert "LOSS-STOPPED" not in engine.status_text()
+    engine.day_start_equity = 200_000.0
+    now[0] += 60
+    engine.tick()
+    assert sum("Daily loss stop" in m for m in sent) == 2  # the new day gets its own alert
+
+
+def test_status_shows_the_kill_file(world, tmp_path):
+    engine, *_ = world
+    engine.cfg = replace(engine.cfg, kill_file=tmp_path / "KILL")
+    assert "KILL" not in engine.status_text()
+    (tmp_path / "KILL").write_text("")
+    assert "| KILL" in engine.status_text()
 
 
 def test_a_market_list_with_no_open_races_alerts_every_six_hours(world):

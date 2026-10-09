@@ -75,6 +75,7 @@ class Engine:
         saved = store.get_kv(f"{ledger.mode}:day_start_equity")
         self.day_start_equity: Optional[float] = float(saved) if saved else None
         self.last_tick: Optional[float] = None
+        self.loss_stopped = False  # as of the last cycle, for /status
 
     def _use_catalog(self, catalog: Catalog) -> None:
         self.catalog = catalog
@@ -293,6 +294,7 @@ class Engine:
         self._roll_day(now, risk_equity)
         state = RiskState(self.ledger.cash, risk_equity, self.day_start_equity or risk_equity,
                           self.control.paused or self.control.stopped)
+        self.loss_stopped = self.risk.loss_stopped(state)
         approved, notes = self.risk.approve(intents, state)
         fills = self.executor.execute(approved, self.books)
         self._report(now, fills, notes, risk_equity)
@@ -311,15 +313,17 @@ class Engine:
         if last_day is not None and last_start is not None and day != last_day:
             self.telegram.send(f"Daily summary {last_day}: equity {equity:,.0f} "
                                f"({equity - last_start:+,.0f} today)\n{self.status_text()}"
-                               f"\n{self._smart_score_line()}")
+                               f"\n{self._smart_score_line(last_day)}")
 
-    def _smart_score_line(self) -> str:
-        """Never raises: an unexpected reply must not be able to stop the trading cycle."""
+    def _smart_score_line(self, day: str) -> str:
+        """Never raises: an unexpected reply must not be able to stop the trading cycle. The score is kept as the
+        latest and under the day being summarised, so its history survives."""
         try:
             rows = self.api.smart_score()
             if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
                 raise ValueError(f"unexpected reply shape: {type(rows).__name__}")
             self.store.set_kv("smart_score", json.dumps(rows))
+            self.store.set_kv(f"smart_score:{day}", json.dumps(rows))
             if not rows:
                 return "Smart Score: no snapshot yet"
             r = rows[0]
@@ -334,9 +338,10 @@ class Engine:
             lines = [f"{f.race} {f.reason}: {f.action} {f.qty:.0f} {f.side.upper()} @ {f.price:.3f}" for f in fills]
             self.telegram.send(f"{self.executor.mode.upper()} fills\n" + "\n".join(lines))
         for n in notes:
-            if "loss stop" in n:
-                self.telegram.alert("loss-stop", f"Daily loss stop hit: equity {equity:,.0f} vs "
-                                                 f"{self.day_start_equity:,.0f} at 00:00 UTC. Entries paused.")
+            if "loss stop" in n:  # once per UTC day: the stop lasts until midnight anyway
+                self.telegram.alert(f"loss-stop-{self.day}", f"Daily loss stop hit: equity {equity:,.0f} vs "
+                                                             f"{self.day_start_equity:,.0f} at 00:00 UTC. "
+                                                             "Entries paused.", every=86400)
             log.info("risk: %s", n)
         if now >= self._next_equity:
             self.store.record_equity(now, self.executor.mode, self.ledger.cash, self.equity() - self.ledger.cash)
@@ -345,6 +350,7 @@ class Engine:
     def status_text(self) -> str:
         age = "never" if self.last_tick is None else f"{self.clock() - self.last_tick:.0f}s ago"
         flags = " | STOPPED" if self.control.stopped else " | PAUSED" if self.control.paused else ""
+        flags += (" | KILL" if self.cfg.kill_file.exists() else "") + (" | LOSS-STOPPED" if self.loss_stopped else "")
         return (f"{self.executor.mode.upper()} stage={self.cfg.stage}{flags}\n"
                 f"equity {self.equity():,.0f} | cash {self.ledger.cash:,.0f} | at work {self.ledger.cost():,.0f}\n"
                 f"net direction {self.ledger.net_direction(self.catalog.party_of_exchange()):+,.0f} | "
