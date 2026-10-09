@@ -57,14 +57,14 @@ def opportunities(race: Race, fv: FairValue, quotes: Mapping[str, Quote], cfg: S
             continue
         for side, fair in (("yes", p), ("no", 1 - p)):
             price = q.entry_price(side)
-            if price is not None and fair - price > required + 1e-9:
+            if price is not None and price > 0 and fair - price > required + 1e-9:
                 out.append(Opportunity(race.key, leg.exchange_id, side, price, fair, required, fair - price,
                                        fv.uncertainty, single))
     return sorted(out, key=lambda o: -o.ret)
 
 
 def kelly_qty(fair: float, price: float, kelly: float, bankroll: float) -> int:
-    if price >= 1 or fair <= price:
+    if price <= 0 or price >= 1 or fair <= price:
         return 0
     f = (fair - price) / (1 - price)
     return int(kelly * f * bankroll / price)

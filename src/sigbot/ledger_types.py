@@ -53,7 +53,7 @@ class Intent:
     action: str
     qty: int
     limit: float
-    reason: str  # arb-entry | arb-exit | conv-entry | conv-half | conv-exit | conv-stop
+    reason: str  # arb-entry | arb-exit | conv-entry | conv-half | conv-exit | conv-stop | conv-time
     group: str = ""  # legs of one basket share a group: filled together or not at all
     fair: Optional[float] = None  # fair value of the side bought (conv entries)
 

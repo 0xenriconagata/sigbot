@@ -90,3 +90,36 @@ def test_time_stop_after_max_hold():
     assert conv.exit_intent(H, 0.62, 0.01, q(0.57), CFG, late) is None  # still far from fair: keep waiting
     loss = conv.exit_intent(replace(H, cost=615.0), 0.62, 0.01, q(0.612), CFG, late)  # bought at 0.615
     assert loss.reason == "conv-time"  # exits at a small loss once within the uncertainty
+
+
+def test_no_side_entry_uses_the_flipped_bid_and_the_no_ladder():
+    quotes = {"d": Quote("d", "m1", 0.56, 0.60, None), "r": Quote("r", "m2", 0.43, 0.45, None)}
+    opps = conv.opportunities(RACE, FV, quotes, CFG)
+    # R NO costs 1 - 0.43 = 0.57 against a fair 1 - 0.38 = 0.62: edge 0.05 > 0.025
+    assert [(o.exchange_id, o.side) for o in opps] == [("r", "no")]
+    assert opps[0].price == pytest.approx(0.57) and opps[0].fair == pytest.approx(0.62)
+    b = book("r", [(0.43, 600), (0.42, 1000), (0.41, 1000), (0.40, 5000)], [(0.45, 100)])
+    i = conv.entry_intent(opps[0], b, CFG)  # NO levels 0.57, 0.58, 0.59 are within 0.595; 0.60 is not
+    assert (i.side, i.action, i.limit, i.qty) == ("no", "buy", 0.595, 1300)
+    assert i.fair == pytest.approx(0.62)
+
+
+def test_no_side_exits_read_the_flipped_ask_and_last():
+    h = Holding("conv", "S-TX", "r", "no", 1000, 600.0, opened_at=1000.0, fair_entry=0.62)  # avg 0.60
+
+    def qr(ask, last=None):
+        return Quote("r", "m2", round(ask - 0.01, 3), ask, last)
+
+    half = conv.exit_intent(h, 0.62, 0.01, qr(0.39), CFG, 2000.0)  # NO bid 0.61: half the gap closed
+    assert (half.side, half.reason, half.qty, half.limit) == ("no", "conv-half", 500, 0.61)
+    full = conv.exit_intent(h, 0.62, 0.01, qr(0.385), CFG, 2000.0)  # NO bid 0.615: within 0.005 of fair
+    assert (full.reason, full.qty, full.limit) == ("conv-exit", 1000, 0.615)
+    stop = conv.exit_intent(h, None, 0.0, qr(0.45, last=0.46), CFG, 2000.0)  # NO bid 0.55, NO last 0.54
+    assert (stop.side, stop.reason, stop.qty, stop.limit) == ("no", "conv-stop", 1000, 0.54)
+    assert conv.exit_intent(h, None, 0.0, qr(0.45, last=0.40), CFG, 2000.0) is None  # NO last 0.60: not confirmed
+
+
+def test_a_zero_price_quote_is_skipped_not_a_crash():
+    quotes = {"d": Quote("d", "m1", 0.56, 0.0, None), "r": Quote("r", "m2", 1.0, 1.0, None)}
+    assert conv.opportunities(RACE, FV, quotes, CFG) == []  # D YES at 0 and R NO at 1 - 1.0 = 0 are skipped
+    assert conv.kelly_qty(0.62, 0.0, 0.25, 40_000) == 0
