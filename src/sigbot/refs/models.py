@@ -2,7 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Sequence
+
+
+def first_keys(keys: Sequence[str], n: int = 3) -> str:
+    """The first few keys of a request, for a log line."""
+    return ", ".join(keys[:n]) + (f" and {len(keys) - n} more" if len(keys) > n else "")
 
 
 @dataclass(frozen=True)
