@@ -159,3 +159,50 @@ def test_paper_fill_is_checked_one_cycle_later():
     ex.execute([conv(qty=10, limit=0.59)], {"d": book("d", [], [(0.58, 100)])})
     assert ex.check_fills({"d": Quote("d", "m", 0.55, 0.60, None)}, 3.0) == 1  # gone: contested
     assert led.store.paper_checks() == (1, 2)
+
+
+def test_approvals_share_the_room_within_one_call():
+    rm = RiskManager(CFG, ledger(), PARTY)  # race cap 3,200
+    out, _ = rm.approve([conv(qty=5000, limit=0.5), conv(ex="d2", qty=5000, limit=0.5)], state())
+    assert [i.qty for i in out] == [5000, 1400]  # 2,500 + 700
+
+
+def test_exits_pass_the_loss_stop_which_trips_at_exactly_three_percent():
+    rm = RiskManager(CFG, ledger(), PARTY)
+    out, notes = rm.approve([conv(), conv(action="sell")], state(equity=97_000, start=100_000))
+    assert [i.action for i in out] == ["sell"] and "loss stop" in notes[0]
+    out, _ = rm.approve([conv()], state(equity=97_001, start=100_000))
+    assert [i.action for i in out] == ["buy"]
+
+
+def test_paper_never_sells_more_than_is_held():
+    led = ledger(1000.0)
+    ex = PaperExecutor(led, clock=lambda: 1.0)
+    books = {"d": book("d", [(0.60, 1000)], [(0.62, 1000)])}
+    ex.execute([conv(qty=10, limit=0.62)], books)
+    fills = ex.execute([conv(action="sell", qty=40, limit=0.60), conv(action="sell", qty=40, limit=0.60)], books)
+    assert [f.qty for f in fills] == [10] and led.holdings == {}
+
+
+def test_booked_fills_are_still_checked_when_a_later_write_fails():
+    led = ledger(1000.0)
+    ex = PaperExecutor(led, clock=lambda: 1.0)
+    real, calls = led.apply, []
+
+    def flaky(f):
+        calls.append(f)
+        if len(calls) == 2:
+            raise RuntimeError("disk full")
+        real(f)
+
+    led.apply = flaky
+    books = {"d": book("d", [], [(0.50, 1000)]), "r": book("r", [], [(0.50, 1000)])}
+    with pytest.raises(RuntimeError):
+        ex.execute([conv(qty=100), conv(ex="r", qty=100)], books)
+    assert [f.exchange_id for f in ex.pending] == ["d"]
+
+
+def test_paper_rejects_a_side_that_is_not_lower_case():
+    ex = PaperExecutor(ledger(1000.0))
+    with pytest.raises(ValueError):
+        ex.execute([conv(side="YES")], {"d": book("d", [(0.50, 100)], [(0.50, 100)])})

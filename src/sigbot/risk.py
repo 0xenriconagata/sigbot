@@ -33,7 +33,7 @@ class RiskManager:
         self.party_of = party_of_exchange
 
     def loss_stopped(self, s: RiskState) -> bool:
-        return s.equity < s.day_start_equity * (1 - self.cfg.daily_loss_frac)
+        return s.equity <= s.day_start_equity * (1 - self.cfg.daily_loss_frac) + 1e-6  # trips at exactly 3%
 
     def approve(self, intents: List[Intent], s: RiskState) -> Tuple[List[Intent], List[str]]:
         exits = [i for i in intents if not i.is_entry]

@@ -16,7 +16,7 @@ from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
 from .ledger import Ledger
 from .ledger_types import Fill, Intent
-from .sig.models import Book, Quote, flip
+from .sig.models import Book, Quote, check_side, flip
 from .strategies.book import within
 
 
@@ -32,6 +32,7 @@ class PaperExecutor:
         depth: Dict[Tuple[str, str], List[List[float]]] = {}  # (exchange, "bids"|"asks") → [[yes price, qty]]
 
         def levels(i: Intent) -> Optional[List[List[float]]]:
+            check_side(i.side, i.action)  # a YES/NO mix-up inverts every price: fail loudly
             b = books.get(i.exchange_id)
             if b is None:
                 return None
@@ -51,6 +52,9 @@ class PaperExecutor:
                 if not within(px, i.limit, i.action == "buy"):
                     break
                 qty += q
+            if i.action == "sell":  # never more than is held: an oversell would abort the whole batch
+                held = self.ledger.holdings.get((i.strategy, i.race, i.exchange_id, i.side))
+                qty = min(qty, held.qty if held else 0.0)
             return int(min(qty, i.qty))
 
         def take(i: Intent, qty: int) -> Optional[Fill]:
@@ -75,14 +79,16 @@ class PaperExecutor:
         groups: Dict[str, List[Intent]] = {}
         for n, i in enumerate(intents):
             groups.setdefault(i.group or f"single:{n}", []).append(i)
-        for group in groups.values():
-            qty = min(fillable(i) for i in group)
-            for i in group:
-                f = take(i, qty)
-                if f is not None:
-                    self.ledger.apply(f)
-                    fills.append(f)
-        self.pending += fills
+        try:
+            for group in groups.values():
+                qty = min(fillable(i) for i in group)
+                for i in group:
+                    f = take(i, qty)
+                    if f is not None:
+                        self.ledger.apply(f)
+                        fills.append(f)
+        finally:  # fills already booked are still checked next cycle if a later write fails
+            self.pending += fills
         return fills
 
     def check_fills(self, quotes: Mapping[str, Quote], now: float) -> int:
