@@ -217,7 +217,7 @@ def cmd_analyze(cfg: Settings) -> int:
     mapping = by_race(_mapping(cfg))
     catalog = Catalog.build(make_api(cfg).markets())
     legs = {race: {l.party: l.exchange_id for l in r.legs} for race, r in catalog.races.items()}
-    print(analyze.run(store, mapping, legs))
+    print(analyze.run(store, mapping, legs, cfg))
     return 0
 
 

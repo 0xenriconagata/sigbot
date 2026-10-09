@@ -2,6 +2,8 @@
 
 From the recorded quote changes, for each mapped party: a gap episode opens when the tournament's
 mid and the reference mid are more than OPEN_GAP apart, and closes when they are within CLOSED_GAP.
+A quote wider than REF_MAX_SPREAD (reference) or 0.10 (tournament) says little about value: while
+either side's current quote is that wide, nothing opens or closes.
 For each episode: hours to close, and how much of the closing came from the tournament's price
 moving towards the reference (what pays a convergence trade) versus the reference moving (holding
 would not have paid). A price that moved away from the other gets no credit. An episode still open
@@ -13,6 +15,9 @@ from __future__ import annotations
 import statistics
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
+
+from .config import Settings
+from .ledger import WIDE_SPREAD
 
 Point = Tuple[float, Optional[float], Optional[float]]  # (ts, bid, ask)
 OPEN_GAP = 0.03
@@ -29,8 +34,8 @@ class Episode:
     observed_h: float = 0.0
 
 
-def _mid(p: Optional[Point]) -> Optional[float]:
-    if p is None or p[1] is None or p[2] is None:
+def _mid(p: Optional[Point], max_spread: float) -> Optional[float]:
+    if p is None or p[1] is None or p[2] is None or round(p[2] - p[1], 9) > max_spread:
         return None
     return (p[1] + p[2]) / 2
 
@@ -46,7 +51,8 @@ def _share_by_sig(gap0: float, sig0: float, ref0: float, s: float, r: float) -> 
     return min(1.0, max(0.0, by_sig / closed))
 
 
-def episodes(key: str, sig: Sequence[Point], ref: Sequence[Point], end_ts: Optional[float] = None) -> List[Episode]:
+def episodes(key: str, sig: Sequence[Point], ref: Sequence[Point], end_ts: Optional[float] = None,
+             ref_max_spread: float = Settings.ref_max_spread) -> List[Episode]:
     """Walk both step series in time order. `end_ts`: the last time the bot was known to be running (series
     store only changes, so an unchanged open gap would otherwise look observed for no time at all)."""
     out: List[Episode] = []
@@ -62,7 +68,7 @@ def episodes(key: str, sig: Sequence[Point], ref: Sequence[Point], end_ts: Optio
         else:
             cur_ref, j = ref[j], j + 1
             ts = cur_ref[0]
-        s, r = _mid(cur_sig), _mid(cur_ref)
+        s, r = _mid(cur_sig, WIDE_SPREAD), _mid(cur_ref, ref_max_spread)
         if s is None or r is None:
             continue
         gap = s - r
@@ -107,9 +113,10 @@ def summary(eps: List[Episode]) -> str:
     return "\n".join(lines)
 
 
-def run(store, mapping: Dict[str, list], catalog_legs: Dict[str, Dict[str, str]]) -> str:
-    """mapping: race → [MapRow]; catalog_legs: race → {party: exchange_id}."""
-    series = []
+def run(store, mapping: Dict[str, list], catalog_legs: Dict[str, Dict[str, str]], cfg: Settings) -> str:
+    """mapping: race → [MapRow]; catalog_legs: race → {party: exchange_id}. One series in memory at a time."""
+    end_ts = store.last_ts()  # the bot was running at least until its last recorded quote or equity heartbeat
+    eps: List[Episode] = []
     for race, rows in mapping.items():
         for row in rows:
             ex = catalog_legs.get(race, {}).get(row.party)
@@ -117,11 +124,5 @@ def run(store, mapping: Dict[str, list], catalog_legs: Dict[str, Dict[str, str]]
                 continue
             sig, ref = store.sig_series(ex), store.ref_series(row.kalshi)
             if sig and ref:
-                series.append((f"{race}/{row.party}", sig, ref))
-    # the bot was running at least until its last equity heartbeat (every 5 min) or its last recorded quote
-    beats = [b[0] for b in (store.latest_equity("paper"), store.latest_equity("live")) if b]
-    end_ts = max([p[0] for _, sig, ref in series for p in (sig[-1], ref[-1])] + beats, default=None)
-    eps: List[Episode] = []
-    for key, sig, ref in series:
-        eps += episodes(key, sig, ref, end_ts)
+                eps += episodes(f"{race}/{row.party}", sig, ref, end_ts, cfg.ref_max_spread)
     return summary(eps)

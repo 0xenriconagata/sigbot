@@ -185,6 +185,13 @@ class Store:
         with self._lock:
             return self.db.execute("SELECT ts, bid, ask FROM ref_quotes WHERE key=? ORDER BY ts", (key,)).fetchall()
 
+    def last_ts(self) -> Optional[float]:
+        """The latest recorded quote or equity heartbeat: the bot was running at least until then."""
+        with self._lock:
+            stamps = [self.db.execute(f"SELECT MAX(ts) FROM {table}").fetchone()[0]
+                      for table in ("sig_quotes", "ref_quotes", "equity")]
+        return max((float(t) for t in stamps if t is not None), default=None)
+
     def latest_equity(self, mode: str) -> Optional[Tuple[float, float, float]]:
         with self._lock:
             row = self.db.execute("SELECT ts, cash, equity FROM equity WHERE mode=? ORDER BY ts DESC LIMIT 1",

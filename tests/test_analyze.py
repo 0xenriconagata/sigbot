@@ -1,8 +1,11 @@
 import pytest
 
 from sigbot.analyze import episodes, run, summary
+from sigbot.config import load_settings
 from sigbot.refs.mapping import MapRow
 from sigbot.store import Store
+
+CFG = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t"})
 
 
 def test_episode_closed_by_the_tournament_moving():
@@ -28,9 +31,9 @@ def test_run_reads_the_store():
     store = Store(":memory:")
     store.db.executemany("INSERT INTO sig_quotes VALUES (?,?,?,?,?)", [(0, "d", 0.50, 0.52, None), (10, "d", 0.60, 0.62, None)])
     store.db.executemany("INSERT INTO ref_quotes VALUES (?,?,?,?,?,?)", [(0, "kalshi", "KD", 0.60, 0.62, 1e6)])
-    out = run(store, {"S-TX": [MapRow("S-TX", "D", "KD", "")]}, {"S-TX": {"D": "d"}})
+    out = run(store, {"S-TX": [MapRow("S-TX", "D", "KD", "")]}, {"S-TX": {"D": "d"}}, CFG)
     assert "1 gap episodes" in out
-    assert "No gap episodes" in run(store, {}, {})
+    assert "No gap episodes" in run(store, {}, {}, CFG)
 
 
 def test_a_tournament_moving_away_gets_no_credit_for_the_closing():
@@ -51,5 +54,25 @@ def test_run_measures_open_gaps_to_the_last_heartbeat():
     store.db.executemany("INSERT INTO sig_quotes VALUES (?,?,?,?,?)", [(0, "d", 0.50, 0.52, None)])
     store.db.executemany("INSERT INTO ref_quotes VALUES (?,?,?,?,?,?)", [(0, "kalshi", "KD", 0.60, 0.62, 1e6)])
     store.record_equity(30 * 3600, "paper", 1000.0, 0.0)
-    out = run(store, {"S-TX": [MapRow("S-TX", "D", "KD", "")]}, {"S-TX": {"D": "d"}})
+    out = run(store, {"S-TX": [MapRow("S-TX", "D", "KD", "")]}, {"S-TX": {"D": "d"}}, CFG)
     assert "closed within 24 h: 0 of 1" in out
+
+
+def test_a_wide_quote_neither_opens_nor_closes_an_episode():
+    ref = [(0, 0.60, 0.62)]  # reference mid 0.61
+    assert episodes("x", [(0, 0.40, 0.60)], ref) == []  # tournament mid 0.50, but 20 points wide: it says nothing
+    assert episodes("x", [(0, 0.50, 0.52)], [(0, 0.56, 0.66)]) == []  # a reference wider than REF_MAX_SPREAD
+    sig = [(0, 0.50, 0.52), (100, 0.52, 0.70), (200, 0.60, 0.62)]  # the 18-point-wide mid 0.61 does not close it
+    eps = episodes("x", sig, ref)
+    assert len(eps) == 1 and eps[0].closed_after_h == pytest.approx(200 / 3600)
+    assert episodes("x", [(0, 0.50, 0.52)], [(0, 0.56, 0.60)], ref_max_spread=0.03) == []
+
+
+def test_run_observes_open_gaps_until_the_last_record_of_any_kind():
+    store = Store(":memory:")
+    store.db.executemany("INSERT INTO sig_quotes VALUES (?,?,?,?,?)",
+                         [(0, "d", 0.50, 0.52, None), (30 * 3600, "other", 0.40, 0.42, None)])
+    store.db.executemany("INSERT INTO ref_quotes VALUES (?,?,?,?,?,?)", [(0, "kalshi", "KD", 0.60, 0.62, 1e6)])
+    assert store.last_ts() == 30 * 3600 and Store(":memory:").last_ts() is None
+    out = run(store, {"S-TX": [MapRow("S-TX", "D", "KD", "")]}, {"S-TX": {"D": "d"}}, CFG)
+    assert "closed within 24 h: 0 of 1" in out  # another market's quote shows the bot was still running
