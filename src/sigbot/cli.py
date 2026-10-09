@@ -24,6 +24,8 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Dict, List, Optional
 
+import httpx
+
 from . import analyze
 from .catalog import Catalog, office
 from .config import ConfigError, Settings, load_settings
@@ -37,7 +39,7 @@ from .refs.kalshi import KalshiClient
 from .refs.mapping import by_race, discover_kalshi, discover_poly, load_mapping, merge, save_mapping
 from .refs.polymarket import PolyClient
 from .sig.api import SigApi
-from .sig.client import SigClient
+from .sig.client import SigClient, SigError
 from .store import Store
 
 
@@ -262,11 +264,28 @@ def main(argv: Optional[List[str]] = None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=sorted(COMMANDS))
     args = parser.parse_args(argv)
+    cfg: Optional[Settings] = None
     try:
-        return COMMANDS[args.command](load_settings())
+        cfg = load_settings()
+        return COMMANDS[args.command](cfg)
     except ConfigError as e:
         print(f"Config error: {e}")
         return 2
+    except SigError as e:  # one line, not a traceback (a 403 is the usual first-run problem)
+        print(f"API error: {_one_line(e, cfg)}")
+        return 1
+    except httpx.HTTPError as e:
+        print(f"Network error: {type(e).__name__}: {_one_line(e, cfg)}")
+        return 1
+
+
+def _one_line(e: Exception, cfg: Optional[Settings]) -> str:
+    """The error's first line. Headers are never part of it; a secret that slipped into a URL is blanked out."""
+    text = (str(e).strip().splitlines() or [""])[0]
+    for secret in (cfg.sig_api_key, cfg.telegram_token) if cfg else ():
+        if secret:
+            text = text.replace(secret, "<secret>")
+    return text
 
 
 if __name__ == "__main__":

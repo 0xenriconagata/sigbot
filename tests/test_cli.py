@@ -8,6 +8,7 @@ from sigbot import cli
 from sigbot.config import ConfigError, load_settings
 from sigbot.ledger import Ledger
 from sigbot.ledger_types import Fill
+from sigbot.refs.defirate import SENATE_CSV
 from sigbot.sig.api import SigApi
 from sigbot.sig.client import SigClient
 from sigbot.store import Store
@@ -185,3 +186,24 @@ def test_run_and_map_reject_a_bad_mapping_before_any_network_call(tmp_path):
         for command in (cli.cmd_run, cli.cmd_map):
             with pytest.raises(ConfigError, match="manaul"):
                 command(c)
+
+
+def test_an_api_error_is_one_line_and_exit_1_without_the_key(tmp_path, monkeypatch, capsys):
+    c = cfg(tmp_path, sig_api_key="SUPERSECRETKEY", sig_base_url=BASE)
+    monkeypatch.setattr(cli, "load_settings", lambda: c)  # never reads a .env
+    with respx.mock:
+        respx.get(f"{BASE}/tournaments/midterms").mock(return_value=httpx.Response(403, json={
+            "error": {"code": "TERMS_NOT_ACCEPTED", "message": "Accept the current Terms first"}}))
+        assert cli.main(["check"]) == 1
+    out = capsys.readouterr().out
+    assert out.strip() == "API error: 403 TERMS_NOT_ACCEPTED: Accept the current Terms first"
+    assert "SUPERSECRETKEY" not in out and "Bearer" not in out
+
+
+def test_a_network_error_is_one_line_and_exit_1(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "load_settings", lambda: cfg(tmp_path))  # no mapping.csv: only DeFi Rate is read
+    with respx.mock:
+        respx.get(SENATE_CSV).mock(return_value=httpx.Response(503, text="down"))
+        assert cli.main(["verify-map"]) == 1
+    out = capsys.readouterr().out.strip()
+    assert out.startswith("Network error: HTTPStatusError: ") and "503" in out and "\n" not in out
