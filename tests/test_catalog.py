@@ -23,6 +23,7 @@ from sigbot.sig.models import MarketInfo
     ("Will the Democratic Party win the U.S. House of Representatives?", ("CH-HOUSE", "D")),
     ("Will the Democratic Party win the PA-07 House seat?", ("H-PA-07", "D")),
     ("Will the Democratic Party win Pennsylvania's 7th congressional district?", ("H-PA-07", "D")),
+    ("Will the Democratic Party win control of the House?", ("CH-HOUSE", "D")),
     ("Will the Republican Party win Alaska's at-large House seat?", ("H-AK-AL", "R")),
     ("Will the Democratic Party win the Georgia Senate runoff?", ("S-GA", "D")),
     ("Will a Democrat win the Texas Senate race?", ("S-TX", "D")),
@@ -36,13 +37,16 @@ def test_parse_title(title, expected):
 
 @pytest.mark.parametrize("title", ["Will turnout exceed 50%?", "Will the Democratic Party win Atlantis Senate?",
                                    "Will the Democratic Party win the Texas Senate by 5+ points?",
-                                   "Will the Republican Party win 220+ House seats?"])
+                                   "Will the Republican Party win 220+ House seats?",
+                                   "Will the Republican Party win control of the Pennsylvania Senate?",
+                                   "Will the Democratic Party win the XX-07 House race?",
+                                   "Will the Democratic Party win the PA-00 House race?"])
 def test_parse_title_rejects(title):
     assert parse_title(title) is None
 
 
 def test_office():
-    assert office("H-PA-07") == "house" and office("CH-SENATE") == "chamber" and office("G-PA") == "governor"
+    assert office("H-PA-07") == "house" and office("CH-SENATE") == "chamber" and office("G-PA") == "governor" and office("S-TX") == "senate"
 
 
 def mi(i, title, exchanges=None):
@@ -58,12 +62,12 @@ def test_catalog_groups_legs_and_reports_unparsed():
         mi(5, "Will the Democratic Party win the Ohio Senate?", exchanges=["a", "b"]),  # not binary
     ])
     race = cat.races["S-TX"]
-    assert [l.party for l in race.legs] == ["D", "R"]
-    assert race.leg("D").exchange_id == "102"
-    assert set(cat.unparsed) == {"Will turnout exceed 50%?", "Will the Democratic Party win the Texas Senate race?",
+    assert [l.party for l in race.legs] == ["R"]  # both D markets dropped: ambiguous
+    assert set(cat.unparsed) == {"Will turnout exceed 50%?", "Will the Democratic Party win the Texas Senate?",
+                                 "Will the Democratic Party win the Texas Senate race?",
                                  "Will the Democratic Party win the Ohio Senate?"}
     assert cat.by_exchange["101"].party == "R"
-    assert cat.party_of_exchange() == {"101": "R", "102": "D"}
+    assert cat.party_of_exchange() == {"101": "R"}
 
 
 def test_catalog_keeps_settled_markets_for_lookup_but_not_as_races():
@@ -71,3 +75,9 @@ def test_catalog_keeps_settled_markets_for_lookup_but_not_as_races():
     cat = Catalog.build([mi(1, "Will the Republican Party win the Texas Senate?"), settled])
     assert "S-OH" not in cat.races and settled.title not in cat.unparsed
     assert cat.market_of_exchange["901"] is settled
+
+
+def test_catalog_status_is_case_insensitive_and_empty_counts_as_open():
+    cat = Catalog.build([MarketInfo("1", "Will the Republican Party win the Texas Senate?", "OPEN", ("101",), None),
+                         MarketInfo("2", "Will the Democratic Party win the Texas Senate?", "", ("102",), None)])
+    assert [l.party for l in cat.races["S-TX"].legs] == ["D", "R"]
