@@ -112,6 +112,6 @@ class PaperExecutor:
             available = (q.entry_price(f.side) if f.action == "buy" else q.exit_price(f.side)) if q else None
             gone = available is None or not within(available, f.price, f.action == "buy")
             contested += gone
-            self.ledger.store.record_paper_check(now, f.exchange_id, f.side, f.action, f.price, gone)
+            self.ledger.store.record_paper_check(now, f.exchange_id, f.side, f.action, f.price, gone, f.ts)
         self.pending = []
         return contested

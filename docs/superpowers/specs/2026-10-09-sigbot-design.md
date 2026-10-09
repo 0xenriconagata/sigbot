@@ -149,7 +149,7 @@ Real money reacts to results within seconds; student orders and stale quotes don
 | Stage | Deploy cap (open cost) | When |
 |---|---|---|
 | `paper` | 40,000 simulated | from Plan 1 |
-| `live10` | 10,000 | after ≥ 2 days of practice with uncontested simulated P&L > 0 and no errors |
+| `live10` | 10,000 | after ≥ 2 days of practice with uncontested simulated P&L > 0 (realized uncontested round trips plus locked profit of uncontested baskets, as `sigbot report` prints it) and no errors |
 | `live40` | 40,000 | after 3 clean live days (no unhandled errors, no unhedged basket > 2 min, P&L ≥ 0) and `analyze` showing gaps close by the tournament moving |
 | `live80` | 80,000 | election week, if still clean |
 

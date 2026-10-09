@@ -77,6 +77,23 @@ def test_store_history_dedupes(tmp_path):
     assert store.latest_equity("paper") == (6.0, 900.0, 1050.0)
 
 
+def test_an_old_paper_checks_table_gets_the_fill_ts_column(tmp_path):
+    path = tmp_path / "old.sqlite"
+    db = sqlite3.connect(str(path))
+    db.execute("CREATE TABLE paper_checks (ts REAL, exchange_id TEXT, side TEXT, action TEXT, price REAL, "
+               "contested INTEGER)")
+    db.execute("INSERT INTO paper_checks VALUES (1.0, 'd', 'yes', 'buy', 0.57, 1)")
+    db.commit()
+    db.close()
+    store = Store(path)
+    assert "fill_ts" in [r[1] for r in store.db.execute("PRAGMA table_info(paper_checks)")]
+    store.record_paper_check(3.0, "d", "yes", "sell", 0.60, True, 2.0)
+    assert store.paper_checks() == (2, 2)  # the old row is kept
+    assert store.contested_fills() == {(2.0, "d", "yes", "sell")}  # the old row names no fill
+    store.db.close()
+    assert Store(path).paper_checks() == (2, 2)  # opening it again changes nothing
+
+
 def test_stopped_races_are_the_recent_price_stops_of_one_mode():
     store = Store(":memory:")
     for ts, mode, race, reason in [(100, "paper", "S-TX", "conv-stop"), (200, "paper", "S-OH", "conv-exit"),

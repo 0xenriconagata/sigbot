@@ -4,7 +4,7 @@
   sigbot map          find each race on Kalshi + Polymarket, save data/mapping.csv; show where they disagree
   sigbot verify-map   compare our Senate fair values with DeFi Rate's table
   sigbot run          the 24/7 loop (practice mode until live trading is added)
-  sigbot report       practice results: cash, positions, realized profit by strategy, contested fills
+  sigbot report       practice results: cash, positions, contested fills, uncontested simulated P&L
   sigbot analyze      from the recorded quotes: how often and how fast tournament prices close gaps to real money
 
 `check`, `map`, `report` and `analyze` share the account's read budget with a running `sigbot run`
@@ -21,7 +21,7 @@ import time
 from collections import Counter, defaultdict
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from . import analyze
 from .catalog import Catalog, office
@@ -154,26 +154,61 @@ def cmd_run(cfg: Settings) -> int:
 
 
 def cmd_report(cfg: Settings) -> int:
+    """Practice results. Only uncontested profit counts towards going live (spec §4): a realized sale is contested
+    when it, or any buy since its holding was last opened, was checked contested; a held basket is contested when
+    any of its legs' buys since then was."""
     store = Store(cfg.db_path)  # read only: no Ledger here, its constructor would seed the cash row
     cash = store.get_cash("paper")
     holdings = store.load_holdings("paper")
     replay = Ledger(Store(":memory:"), "paper", cfg.paper_start_cash)
+    checked_contested = store.contested_fills()
     realized, counts = defaultdict(float), Counter()
+    trips = {False: 0.0, True: 0.0}  # realized round trips: uncontested, contested
+    tainted: Dict[tuple, bool] = {}  # holding → a buy since it was last opened was checked contested
     for f in store.fills("paper"):
-        realized[f.strategy] += replay.apply(f)
+        key = (f.strategy, f.race, f.exchange_id, f.side)
+        hit = (f.ts, f.exchange_id, f.side, f.action) in checked_contested
+        if f.action == "buy":
+            tainted[key] = (key in replay.holdings and tainted.get(key, False)) or hit
+        profit = replay.apply(f)
+        realized[f.strategy] += profit
+        if f.action == "sell":
+            trips[tainted.get(key, False) or hit] += profit
         counts[f.reason] += 1
+    baskets: Dict[str, list] = defaultdict(list)
+    for h in replay.snapshot():
+        if h.strategy == "arb":
+            baskets[h.race].append(h)
+    locked = {False: 0.0, True: 0.0}
+    basket_lines = []
+    for race, legs in sorted(baskets.items()):
+        sets = min(h.qty for h in legs)
+        profit = sets * (len(legs) - 1) - sum(h.cost for h in legs)  # NO on every leg pays legs − 1 per set
+        bad = any(tainted.get(h.key, False) for h in legs)
+        locked[bad] += profit
+        basket_lines.append(f"  {race}: {sets:.0f} sets, {profit:+,.0f} locked{' (contested)' if bad else ''}")
     eq = store.latest_equity("paper")
     print(f"Practice cash {cfg.paper_start_cash if cash is None else cash:,.0f} | at work "
           f"{sum(h.cost for h in holdings):,.0f}" + (f" | last equity {eq[2]:,.0f}" if eq else ""))
     print("Realized profit: " + (", ".join(f"{s} {v:+,.0f}" for s, v in sorted(realized.items())) or "none yet"))
+    print(f"Realized round trips: uncontested {trips[False]:+,.0f}, contested {trips[True]:+,.0f}")
+    if basket_lines:
+        print(f"Locked basket profit: uncontested {locked[False]:+,.0f}, contested {locked[True]:+,.0f}")
+        print("\n".join(basket_lines))
+    else:
+        print("Locked basket profit: no baskets held")
     print("Fills: " + (", ".join(f"{r} {n}" for r, n in sorted(counts.items())) or "none yet"))
     contested, checked = store.paper_checks()
     if checked:
-        print(f"Contested fills: {contested} of {checked} ({contested / checked:.0%}) were no longer available one "
-              f"cycle later; practice profit on those is optimistic")
+        print(f"Contested fills: {contested} of {checked} ({contested / checked:.0%}): a fill is contested when its "
+              f"average price is no longer at the top of the book one cycle later; practice profit on those is "
+              f"optimistic")
+    else:
+        print("Contested fills: none checked yet")
     for h in sorted(holdings, key=lambda h: h.key):
         print(f"  {h.strategy:4} {h.race:10} ex {h.exchange_id:>6} {h.side.upper():3} {h.qty:>8.0f} @ {h.avg:.3f}"
               f"{' (half taken)' if h.half_taken else ''}")
+    print(f"Uncontested simulated P&L: {trips[False] + locked[False]:+,.0f}")
     return 0
 
 

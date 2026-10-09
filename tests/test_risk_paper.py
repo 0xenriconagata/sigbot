@@ -161,6 +161,15 @@ def test_paper_fill_is_checked_one_cycle_later():
     assert led.store.paper_checks() == (1, 2)
 
 
+def test_a_check_names_the_fill_it_checked():
+    led = ledger(1000.0)
+    ex = PaperExecutor(led, clock=lambda: 1.0)
+    ex.execute([conv(qty=10, limit=0.59)], {"d": book("d", [], [(0.58, 100)])})
+    from sigbot.sig.models import Quote
+    ex.check_fills({"d": Quote("d", "m", 0.55, 0.60, None)}, 2.0)
+    assert led.store.contested_fills() == {(1.0, "d", "yes", "buy")}  # the fill's own time, not the check's
+
+
 def test_approvals_share_the_room_within_one_call():
     rm = RiskManager(CFG, ledger(), PARTY)  # race cap 3,200
     out, _ = rm.approve([conv(qty=5000, limit=0.5), conv(ex="d2", qty=5000, limit=0.5)], state())

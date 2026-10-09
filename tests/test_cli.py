@@ -56,10 +56,72 @@ def test_check(tmp_path, capsys):
 def test_report_prints_contested_share(tmp_path, capsys):
     c = cfg(tmp_path)
     store = Store(c.db_path)
-    store.record_paper_check(1.0, "d", "yes", "buy", 0.57, True)
-    store.record_paper_check(2.0, "d", "yes", "buy", 0.57, False)
+    store.record_paper_check(1.0, "d", "yes", "buy", 0.57, True, 0.5)
+    store.record_paper_check(2.0, "d", "yes", "buy", 0.57, False, 1.5)
     assert cli.cmd_report(c) == 0
     assert "Contested fills: 1 of 2 (50%)" in capsys.readouterr().out
+
+
+def fills_and_checks(store, rows):
+    """rows: (fill, contested or None when the fill was never checked)."""
+    led = Ledger(store, "paper", 100_000.0)
+    for f, contested in rows:
+        led.apply(f)
+        if contested is not None:
+            store.record_paper_check(f.ts + 15, f.exchange_id, f.side, f.action, f.price, contested, f.ts)
+
+
+def conv_fill(ts, race, ex, action, qty, price):
+    reason = "conv-entry" if action == "buy" else "conv-exit"
+    return Fill(ts, "paper", "conv", race, ex, "yes", action, qty, price, reason)
+
+
+def test_report_splits_round_trips_into_uncontested_and_contested(tmp_path, capsys):
+    c = cfg(tmp_path)
+    store = Store(c.db_path)
+    fills_and_checks(store, [
+        (conv_fill(1, "S-TX", "d", "buy", 1000, 0.58), False),
+        (conv_fill(2, "S-TX", "d", "sell", 1000, 0.60), False),  # +20, clean
+        (conv_fill(3, "S-OH", "o", "buy", 100, 0.50), True),
+        (conv_fill(4, "S-OH", "o", "sell", 100, 0.55), False),  # +5, but bought on a contested fill
+        (conv_fill(5, "S-PA", "p", "buy", 100, 0.40), None),
+        (conv_fill(6, "S-PA", "p", "sell", 100, 0.45), True),  # +5, the sale itself contested
+        (conv_fill(7, "S-OH", "o", "buy", 100, 0.50), False),  # re-opened: the old contested buy no longer counts
+        (conv_fill(8, "S-OH", "o", "sell", 100, 0.52), None),  # +2, clean
+    ])
+    store.record_paper_check(30, "zz", "yes", "sell", 0.60, True, 2)  # same fill time, another exchange: no match
+    assert cli.cmd_report(c) == 0
+    out = capsys.readouterr().out
+    assert "Realized round trips: uncontested +22, contested +10" in out
+    assert "Contested fills: 3 of 7 (43%)" in out
+    assert "a fill is contested when its average price is no longer at the top of the book one cycle later" in out
+    assert out.strip().splitlines()[-1] == "Uncontested simulated P&L: +22"
+
+
+def test_report_counts_the_profit_locked_in_held_baskets(tmp_path, capsys):
+    c = cfg(tmp_path)
+    store = Store(c.db_path)
+    arb = lambda ts, race, ex, qty, price: Fill(ts, "paper", "arb", race, ex, "no", "buy", qty, price, "arb-entry")
+    fills_and_checks(store, [
+        (arb(1, "S-OH", "od", 500, 0.47), False), (arb(1, "S-OH", "or", 500, 0.50), False),  # 500 x 1 - 485
+        (arb(2, "S-TX", "d", 100, 0.45), True), (arb(2, "S-TX", "r", 100, 0.52), False),  # 100 x 1 - 97
+        (arb(3, "S-TX", "d", 50, 0.45), None),  # an uneven extra on one leg: its cost counts, it adds no set
+    ])
+    assert cli.cmd_report(c) == 0
+    out = capsys.readouterr().out
+    assert "Locked basket profit: uncontested +15, contested -20" in out
+    assert "S-OH: 500 sets, +15 locked" in out and "S-TX: 100 sets, -20 locked (contested)" in out
+    assert out.strip().splitlines()[-1] == "Uncontested simulated P&L: +15"
+
+
+def test_report_says_when_no_fill_was_checked_yet(tmp_path, capsys):
+    c = cfg(tmp_path)
+    store = Store(c.db_path)
+    fills_and_checks(store, [(conv_fill(1, "S-TX", "d", "buy", 100, 0.58), None)])
+    assert cli.cmd_report(c) == 0
+    out = capsys.readouterr().out
+    assert "Contested fills: none checked yet" in out and "Locked basket profit: no baskets held" in out
+    assert out.strip().splitlines()[-1] == "Uncontested simulated P&L: +0"
 
 
 def test_a_bad_mapping_row_is_a_config_error_not_a_crash(tmp_path):

@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS holdings (mode TEXT, strategy TEXT, race TEXT, exchan
                                      cost REAL, half_taken INTEGER, opened_at REAL, fair_entry REAL,
                                      PRIMARY KEY (mode, strategy, race, exchange_id, side));
 CREATE TABLE IF NOT EXISTS paper_checks (ts REAL, exchange_id TEXT, side TEXT, action TEXT, price REAL,
-                                         contested INTEGER);
+                                         contested INTEGER, fill_ts REAL);
 CREATE TABLE IF NOT EXISTS cash (mode TEXT PRIMARY KEY, amount REAL);
 CREATE TABLE IF NOT EXISTS equity (ts REAL, mode TEXT, cash REAL, holdings REAL, equity REAL);
 CREATE TABLE IF NOT EXISTS events (ts REAL, level TEXT, kind TEXT, message TEXT);
@@ -38,6 +38,9 @@ class Store:
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        if "fill_ts" not in [r[1] for r in self.db.execute("PRAGMA table_info(paper_checks)")]:
+            with self.db:  # a database made before checks named their fill
+                self.db.execute("ALTER TABLE paper_checks ADD COLUMN fill_ts REAL")
         self._lock = threading.Lock()
         self._last_sig: Dict[str, Tuple] = {}
         self._last_ref: Dict[str, Tuple] = {}
@@ -111,15 +114,22 @@ class Store:
                                  f.reason, f.order_id, f.fair))
 
     def record_paper_check(self, ts: float, exchange_id: str, side: str, action: str, price: float,
-                           contested: bool) -> None:
-        self._write("INSERT INTO paper_checks VALUES (?,?,?,?,?,?)",
-                    [(ts, exchange_id, side, action, price, int(contested))])
+                           contested: bool, fill_ts: float) -> None:
+        self._write("INSERT INTO paper_checks (ts, exchange_id, side, action, price, contested, fill_ts) "
+                    "VALUES (?,?,?,?,?,?,?)", [(ts, exchange_id, side, action, price, int(contested), fill_ts)])
 
     def paper_checks(self) -> Tuple[int, int]:
         """(contested, total) paper fills checked one cycle later."""
         with self._lock:
             row = self.db.execute("SELECT COALESCE(SUM(contested), 0), COUNT(*) FROM paper_checks").fetchone()
         return int(row[0]), int(row[1])
+
+    def contested_fills(self) -> Set[Tuple[float, str, str, str]]:
+        """(fill ts, exchange id, side, action) of every paper fill checked contested (older checks name no fill)."""
+        with self._lock:
+            rows = self.db.execute("SELECT fill_ts, exchange_id, side, action FROM paper_checks "
+                                   "WHERE contested=1 AND fill_ts IS NOT NULL").fetchall()
+        return {(float(t), e, s, a) for t, e, s, a in rows}
 
     def save_holding(self, mode: str, h: Holding) -> None:
         self._write("INSERT OR REPLACE INTO holdings VALUES (?,?,?,?,?,?,?,?,?,?)",
