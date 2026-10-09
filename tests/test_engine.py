@@ -368,6 +368,19 @@ def test_an_unchanged_book_is_not_bought_again_every_cycle(world):
     assert len(held) == 2 and max(held) <= 120  # never more sets than the book ever showed
 
 
+def test_a_market_list_with_no_open_races_alerts_every_six_hours(world):
+    engine, api, ledger, now, refs = world
+    empty = Engine(CFG, api, Catalog.build([]), MAPPING, refs, FakeRefs({}), ledger.store, ledger,
+                   PaperExecutor(ledger, engine.clock), Telegram("", "", clock=engine.clock), Control(),
+                   clock=engine.clock)
+    sent = []
+    empty.telegram.send = sent.append
+    for _ in range(3):  # now, 3 h later, 6 h later
+        empty.tick()
+        now[0] += 3 * 3600
+    assert sum("no open races" in m for m in sent) == 2
+
+
 def fresh_refs(refs, now):
     """The same reference quotes, fetched now: a test that jumps hours ahead would otherwise find them stale."""
     refs.q = {k: replace(q, fetched_at=now[0]) for k, q in refs.q.items()}

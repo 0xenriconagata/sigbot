@@ -53,6 +53,53 @@ def test_check(tmp_path, capsys):
     assert "Races: 1 (1 senate), 2 party markets" in out and "Will turnout beat 2022?" in out
 
 
+TOURNAMENT = {"id": "t-1", "slug": "midterms", "name": "Midterms", "status": "active", "endDate": None,
+              "myBalance": 100000, "marketCount": 4}
+TX = [{"id": "1", "title": "Will the Democratic Party win the Texas Senate?", "status": "open",
+       "exchanges": [{"id": "11"}]},
+      {"id": "2", "title": "Will the Republican Party win the Texas Senate?", "status": "open",
+       "exchanges": [{"id": "12"}]}]
+SETTLED = [{"id": "3", "title": "Will the Democratic Party win the Ohio Senate?", "status": "settled",
+            "settledWith": "NO", "exchanges": [{"id": "13"}]},
+           {"id": "4", "title": "Will the Republican Party win the Ohio Senate?", "status": "settled",
+            "settledWith": "YES", "exchanges": [{"id": "14"}]}]
+
+
+def page(markets):
+    return httpx.Response(200, json={"data": markets, "pagination": {"hasMore": False, "nextCursor": None}})
+
+
+@respx.mock
+def test_check_shows_settlement_values_a_book_and_the_smart_score(tmp_path, capsys):
+    respx.get(f"{BASE}/tournaments/midterms").mock(return_value=httpx.Response(200, json=TOURNAMENT))
+    respx.get(f"{BASE}/tournaments/midterms/markets", params={"status": "any"}).mock(return_value=page(TX + SETTLED))
+    respx.get(f"{BASE}/tournaments/midterms/markets").mock(return_value=page(TX))
+    respx.get(f"{BASE}/exchanges/11/orderbook").mock(return_value=httpx.Response(200, json={
+        "exchangeId": "11", "bids": [{"price": 0.62, "quantity": 100}], "asks": [{"price": 0.63, "quantity": 50}]}))
+    respx.get(f"{BASE}/tournaments/midterms/me/smart-score").mock(return_value=httpx.Response(200, json=[
+        {"marketType": "global", "smartScoreDecayed": 61.5, "rank": 7}]))
+    api = SigApi(SigClient("k", BASE, http=httpx.Client(base_url=BASE), sleep=lambda s: None), "midterms")
+    assert cli.cmd_check(cfg(tmp_path), api) == 0
+    out = capsys.readouterr().out
+    assert "All markets: 2 open, 2 settled | settled with: NO, YES" in out
+    assert "best bid 0.620 x 100, best ask 0.630 x 50" in out
+    assert "Smart Score: " in out and "61.5" in out
+
+
+@respx.mock
+def test_check_keeps_going_when_one_of_its_reads_fails(tmp_path, capsys):
+    respx.get(f"{BASE}/tournaments/midterms").mock(return_value=httpx.Response(200, json=TOURNAMENT))
+    respx.get(f"{BASE}/tournaments/midterms/markets", params={"status": "any"}).mock(
+        return_value=httpx.Response(400, json={"error": {"code": "BAD_STATUS", "message": "unknown status"}}))
+    respx.get(f"{BASE}/tournaments/midterms/markets").mock(return_value=page(TX))
+    respx.get(f"{BASE}/exchanges/11/orderbook").mock(return_value=httpx.Response(404, json={}))
+    respx.get(f"{BASE}/tournaments/midterms/me/smart-score").mock(return_value=httpx.Response(200, json=[]))
+    api = SigApi(SigClient("k", BASE, http=httpx.Client(base_url=BASE), sleep=lambda s: None), "midterms")
+    assert cli.cmd_check(cfg(tmp_path), api) == 0
+    out = capsys.readouterr().out
+    assert "BAD_STATUS" in out and "HTTP_404" in out and "Smart Score: no snapshot yet" in out
+
+
 def test_report_prints_contested_share(tmp_path, capsys):
     c = cfg(tmp_path)
     store = Store(c.db_path)

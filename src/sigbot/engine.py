@@ -274,6 +274,10 @@ class Engine:
         elif now >= self._next_catalog:
             self._refresh_catalog(now)
             self._next_catalog = now + self.cfg.catalog_refresh_s
+        if not self.catalog.races:  # the tournament ended, or the market list changed shape: worth a look
+            self.telegram.alert("catalog-empty", "The market list has no open races: nothing new can be bought. "
+                                                 "Tournament over, or an API change? Run `sigbot check`.",
+                                every=6 * 3600)
         held = {h.exchange_id for h in self.ledger.snapshot()}  # quoted even if their market left the list
         self.quotes = self.api.quotes(sorted(set(self.catalog.exchange_ids()) | held))
         self.store.record_sig_quotes(now, self.quotes.values())

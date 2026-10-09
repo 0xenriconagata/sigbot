@@ -1,6 +1,7 @@
 """`sigbot` command line.
 
-  sigbot check        verify the API key; list races found and titles not understood
+  sigbot check        verify the API key; list races found and titles not understood; show the market statuses
+                      and settlement values, one order book and the Smart Score as the API returns them
   sigbot map          find each race on Kalshi + Polymarket, save data/mapping.csv; show where they disagree
   sigbot verify-map   compare our Senate fair values with DeFi Rate's table
   sigbot run          the 24/7 loop (practice mode until live trading is added)
@@ -77,6 +78,35 @@ def cmd_check(cfg: Settings, api: Optional[SigApi] = None) -> int:
         print(f"{len(cat.unparsed)} titles not understood (extend catalog.py if these are races):")
         for title in cat.unparsed[:30]:
             print(f"  - {title}")
+
+    # Settlement, books and the Smart Score rest on API behaviour not yet seen live: show what it returns.
+    def all_markets() -> None:
+        markets = api.markets(status="any")
+        counts = Counter(m.status or "?" for m in markets)
+        settled = sorted({str(m.settled_with) for m in markets if m.settled_with is not None})
+        print(f"All markets: {', '.join(f'{n} {s}' for s, n in sorted(counts.items())) or 'none'} | settled with: "
+              f"{', '.join(settled) or 'none yet'}")
+
+    def one_book() -> None:
+        ex = next(iter(cat.by_exchange), None)
+        if ex is None:
+            print("Order book: no race market to read")
+            return
+        b = api.book(ex)
+        show = lambda lv: f"{lv[0].price:.3f} x {lv[0].quantity:,.0f}" if lv else "none"
+        print(f"Order book of exchange {ex} ({cat.by_exchange[ex].title}): best bid {show(b.bids)}, "
+              f"best ask {show(b.asks)}")
+
+    def smart_score() -> None:
+        rows = api.smart_score()
+        print(f"Smart Score: {rows[0]}" if rows else "Smart Score: no snapshot yet")
+
+    for label, step in (("Market list (any status)", all_markets), ("Order book", one_book),
+                        ("Smart Score", smart_score)):
+        try:
+            step()
+        except Exception as e:  # one failing read must not hide the others
+            print(f"{label} failed: {type(e).__name__}: {e}")
     return 0
 
 
