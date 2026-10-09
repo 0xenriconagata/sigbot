@@ -1,3 +1,5 @@
+import logging
+
 import httpx
 import respx
 
@@ -27,10 +29,12 @@ def test_alert_is_rate_limited():
     assert route.calls[0].request.content and b'"chat_id":"42"' in route.calls[0].request.content.replace(b" ", b"")
 
 
+@respx.mock
 def test_disabled_without_token():
     tg = Telegram("", "", http=httpx.Client())
     assert not tg.enabled
     tg.send("nothing happens")
+    assert respx.calls.call_count == 0
 
 
 @respx.mock
@@ -50,3 +54,32 @@ def test_listener_obeys_only_its_chat():
 def test_token_is_redacted_from_error_text():
     tg = Telegram("123:SECRET", "42", http=httpx.Client())
     assert "SECRET" not in tg.redact("HTTP 404 for url https://api.telegram.org/bot123:SECRET/getUpdates")
+
+
+@respx.mock
+def test_a_failing_command_does_not_drop_the_next_one():
+    respx.get(f"{API}/botTOKEN/getUpdates").mock(return_value=httpx.Response(200, json={"result": [
+        {"update_id": 1, "message": {"chat": {"id": 42}, "text": "/status"}},
+        {"update_id": 2, "message": {"chat": {"id": 42}, "text": "/stop"}}]}))
+    sent = respx.post(f"{API}/botTOKEN/sendMessage").mock(return_value=httpx.Response(200, json={"ok": True}))
+    control = Control()
+
+    def broken_status():
+        raise RuntimeError("dictionary changed size during iteration")
+
+    listener = CommandListener(Telegram("TOKEN", "42", http=httpx.Client()), control, broken_status)
+    listener.step()
+    assert control.stopped and listener.offset == 3  # the /stop after the failure still landed
+    assert b"Command failed" in sent.calls[0].request.content
+
+
+@respx.mock
+def test_the_token_never_reaches_the_httpx_request_log(caplog):
+    respx.post(f"{API}/bot123:SECRET/sendMessage").mock(return_value=httpx.Response(200, json={"ok": True}))
+    respx.get(f"{API}/bot123:SECRET/getUpdates").mock(return_value=httpx.Response(200, json={"result": [
+        {"update_id": 1, "message": {"chat": None, "text": "/stop"}}]}))
+    tg = Telegram("123:SECRET", "42", http=httpx.Client())
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        tg.send("hello")
+        assert tg.poll(0) == ([("None", "/stop")], 2)  # a malformed update is skipped over, not a crash
+    assert "HTTP Request" in caplog.text and "SECRET" not in caplog.text

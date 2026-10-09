@@ -36,6 +36,20 @@ class Control:
         return requested
 
 
+class _RedactToken(logging.Filter):
+    """httpx logs every request URL at INFO, and the URL holds the bot token."""
+
+    def __init__(self, token: str):
+        super().__init__()
+        self.token = token
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        text = record.getMessage()
+        if self.token in text:
+            record.msg, record.args = text.replace(self.token, "<token>"), ()
+        return True
+
+
 class Telegram:
     def __init__(self, token: str, chat_id: str, http: Optional[httpx.Client] = None,
                  clock: Callable[[], float] = time.time):
@@ -46,6 +60,8 @@ class Telegram:
         self.send_http = http or httpx.Client(timeout=5.0)  # a slow Telegram must not stall a trading cycle
         self.clock = clock
         self._last_alert: Dict[str, float] = {}
+        if token:
+            logging.getLogger("httpx").addFilter(_RedactToken(token))
 
     def redact(self, text: str) -> str:
         """httpx error messages embed the URL, which holds the bot token: never let it reach a log."""
@@ -60,7 +76,7 @@ class Telegram:
                                     json={"chat_id": self.chat_id, "text": text[:4000]})
             if r.status_code >= 400:
                 log.warning("telegram send failed: HTTP %s", r.status_code)
-        except httpx.HTTPError as e:
+        except Exception as e:  # an alert must never break a trading cycle
             log.warning("telegram send failed: %s", self.redact(str(e)))
 
     def alert(self, kind: str, text: str, every: float = 600.0) -> None:
@@ -80,7 +96,7 @@ class Telegram:
             offset = max(offset, int(u["update_id"]) + 1)
             msg = u.get("message") or {}
             if msg.get("text"):
-                out.append((str(msg.get("chat", {}).get("id")), str(msg["text"])))
+                out.append((str((msg.get("chat") or {}).get("id")), str(msg["text"])))
         return out, offset
 
 
@@ -114,7 +130,12 @@ class CommandListener(threading.Thread):
             if chat != self.tg.chat_id:
                 log.warning("ignored telegram message from chat %s", chat)
                 continue
-            self.tg.send(handle_command(text, self.control, self.status))
+            try:
+                reply = handle_command(text, self.control, self.status)
+            except Exception as e:  # one failing command must not drop the ones after it (a /stop)
+                log.warning("telegram command failed: %s: %s", type(e).__name__, self.tg.redact(str(e)))
+                reply = "Command failed; see the log."
+            self.tg.send(reply)
 
     def run(self) -> None:
         while self.tg.enabled:
