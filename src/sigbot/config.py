@@ -1,0 +1,129 @@
+"""Settings from the environment (.env). One frozen object is passed everywhere."""
+from __future__ import annotations
+
+import os
+from dataclasses import MISSING, dataclass, fields
+from pathlib import Path
+from typing import Mapping, Optional
+
+from dotenv import dotenv_values
+
+# Most SUSQies the bot may have at work (open cost basis) in each stage.
+STAGE_CAPS = {"paper": 40_000.0, "live10": 10_000.0, "live40": 40_000.0, "live80": 80_000.0}
+
+
+class ConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Settings:
+    sig_api_key: str
+    tournament_slug: str
+    sig_base_url: str = "https://www.thesuper.market/api/v1"
+    stage: str = "paper"
+    # API budget per minute (the account limit is 100 reads + 30 writes, shared by all keys)
+    read_budget: int = 80
+    write_budget: int = 25
+    db_path: Path = Path("data/sigbot.db")
+    mapping_path: Path = Path("data/mapping.csv")
+    log_path: Path = Path("data/sigbot.log")
+    kill_file: Path = Path("data/KILL")
+    telegram_token: str = ""
+    telegram_chat_id: str = ""
+    # polling
+    sig_poll_s: float = 15.0
+    ref_poll_s: float = 15.0
+    ref_max_age_s: float = 120.0
+    max_books_per_tick: int = 6
+    catalog_refresh_s: float = 900.0
+    fair_outage_alert_s: float = 1800.0
+    # risk
+    cash_floor: float = 20_000.0
+    race_cap_frac: float = 0.08
+    arb_cap_frac: float = 0.30
+    net_cap_frac: float = 0.25
+    daily_loss_frac: float = 0.03
+    min_order_qty: int = 25
+    paper_start_cash: float = 100_000.0
+    # arbitrage (NO baskets)
+    arb_min_profit: float = 0.005
+    arb_max_sets: int = 2000
+    arb_depth_frac: float = 0.5
+    # early exit (before settlement) only when baskets use this share of their cap, and only for this
+    # share of the locked-in profit; otherwise baskets are held to settlement
+    arb_capital_bound_frac: float = 0.8
+    arb_early_share: float = 0.5
+    # convergence (fair-value trades, short holds)
+    conv_min_edge: float = 0.02
+    conv_unc_mult: float = 1.0
+    conv_kelly: float = 0.25
+    conv_take_half_at: float = 0.5
+    conv_exit_band: float = 0.005
+    conv_stop: float = 0.03  # fair value falls this far below the fair value at entry
+    conv_price_stop: float = 0.05  # the tournament's own bid falls this far below the fair value at entry
+    conv_max_hold_h: float = 72.0  # time stop: after this, exit at the bid once it is within the uncertainty
+    conv_depth_frac: float = 0.5
+    # reference prices (Kalshi, Polymarket)
+    ref_max_spread: float = 0.04
+    ref_max_other: float = 0.05
+    ref_max_disagree: float = 0.08
+    kalshi_min_oi: float = 2_000.0
+    poly_min_depth: float = 500.0
+
+    @property
+    def deploy_cap(self) -> float:
+        return STAGE_CAPS[self.stage]
+
+    @property
+    def live(self) -> bool:
+        return self.stage != "paper"
+
+
+def load_settings(env: Optional[Mapping[str, str]] = None, env_file: str = ".env") -> Settings:
+    """Read every Settings field from NAME_IN_UPPER_CASE. `env` replaces the environment (tests)."""
+    values = {**dotenv_values(env_file), **os.environ} if env is None else dict(env)
+    kwargs = {}
+    for f in fields(Settings):
+        raw = values.get(f.name.upper())
+        if raw is None or raw == "":
+            continue
+        default = f.default
+        try:
+            if default is MISSING or isinstance(default, str):
+                kwargs[f.name] = raw
+            elif isinstance(default, Path):
+                kwargs[f.name] = Path(raw)
+            elif isinstance(default, int):
+                kwargs[f.name] = int(raw)
+            else:
+                kwargs[f.name] = float(raw)
+        except ValueError as e:
+            raise ConfigError(f"{f.name.upper()}={raw!r} is not a valid value: {e}") from e
+    for required in ("sig_api_key", "tournament_slug"):
+        if not kwargs.get(required):
+            raise ConfigError(f"{required.upper()} is missing: set it in .env")
+    settings = Settings(**kwargs)
+    if settings.stage not in STAGE_CAPS:
+        raise ConfigError(f"STAGE must be one of {sorted(STAGE_CAPS)}, not {settings.stage!r}")
+    _validate(settings)
+    return settings
+
+
+def _validate(s: Settings) -> None:
+    positive = ("read_budget", "write_budget", "sig_poll_s", "ref_poll_s", "ref_max_age_s", "min_order_qty",
+                "paper_start_cash", "arb_max_sets", "kalshi_min_oi", "poly_min_depth", "catalog_refresh_s",
+                "fair_outage_alert_s", "conv_max_hold_h")
+    fractions = ("race_cap_frac", "arb_cap_frac", "net_cap_frac", "daily_loss_frac", "arb_depth_frac",
+                 "arb_capital_bound_frac", "arb_early_share", "conv_kelly", "conv_take_half_at", "conv_depth_frac",
+                 "conv_price_stop", "ref_max_spread", "ref_max_other", "ref_max_disagree")
+    for name in positive:
+        v = getattr(s, name)
+        if not v > 0:  # also rejects NaN
+            raise ConfigError(f"{name.upper()} must be greater than 0, not {v!r}")
+    for name in fractions:
+        v = getattr(s, name)
+        if not 0 <= v <= 1:
+            raise ConfigError(f"{name.upper()} must be between 0 and 1, not {v!r}")
+    if s.max_books_per_tick < 0 or s.cash_floor < 0:
+        raise ConfigError("MAX_BOOKS_PER_TICK and CASH_FLOOR cannot be negative")
