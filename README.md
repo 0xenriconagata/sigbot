@@ -6,8 +6,9 @@ using the official Super Market API. Goal: a steady top-percentile finish with a
 It runs two strategies, both of which only take orders already on the book:
 
 - **Baskets (risk-free):** when a race's party markets have YES bids adding up to more than 1, buy NO on every
-  party. One of them must lose, so the basket pays at least `k − 1` per set. Baskets are held to settlement, and
-  sold early only when selling beats holding.
+  party. One of them must lose, so the basket pays at least `k − 1` per set. Baskets are held to settlement; they
+  are sold early only for more than they will pay at settlement or, when most of the basket budget is tied up, for
+  at least half of the profit they locked in.
 - **Fair value (short holds):** fair value = Kalshi + Polymarket prices (real money), blended. Buy when the
   tournament's price is more than ~2–4 points cheaper than fair; take half at half-way, the rest near fair; stop out
   if the fair value moves against the position.
@@ -22,7 +23,7 @@ Commands are for PowerShell or Git Bash (not cmd.exe). On Linux/macOS use `.venv
 ```bash
 python -m venv .venv
 .venv/Scripts/python -m pip install -e ".[dev]"
-cp .env.example .env                                 # then fill in SIG_API_KEY and TOURNAMENT_SLUG
+cp .env.example .env              # once only (it would overwrite your .env); fill in SIG_API_KEY, TOURNAMENT_SLUG
 .venv/Scripts/sigbot check        # key works? races found? titles not understood?
 .venv/Scripts/sigbot map          # match races to Kalshi + Polymarket -> data/mapping.csv
 .venv/Scripts/sigbot verify-map   # cross-check Senate fair values against DeFi Rate
@@ -51,6 +52,7 @@ complete Predictions Cup registration (state/territory). `sigbot check` tells yo
    rm -rf /root/sigbot-src && mkdir -p /root/sigbot-src && tar xzf /root/sigbot.tgz -C /root/sigbot-src
    cd /root/sigbot-src && bash deploy/install.sh
    ```
+   If it stops on an apt lock (a fresh server still updating itself), wait a minute and run the last line again.
 4. Create the settings file on the server, private from the start, then fill it in (same content as your local
    `.env`):
    ```bash
@@ -68,8 +70,11 @@ complete Predictions Cup registration (state/territory). `sigbot check` tells yo
    sudo -u sigbot .venv/bin/sigbot verify-map
    systemctl start sigbot && journalctl -u sigbot -f
    ```
-7. Updating later: repeat steps 2–3 (the install restarts the bot). Your `.env` and `data/` (database, mapping,
-   KILL file) are never overwritten.
+   If `verify-map` flags a race, fix its row in `/opt/sigbot/data/mapping.csv` (the right ticker or token with
+   `status=manual`, or `status=off` to drop that source) before `systemctl start sigbot`.
+7. Updating later: repeat steps 2–3. The install stops the bot, replaces the code and starts it again; a bot you
+   disabled (`systemctl disable sigbot`) stays stopped. Your `.env` and `data/` (database, mapping, KILL file) are
+   never overwritten.
 
 ### Day to day on the server
 
@@ -104,8 +109,8 @@ not restart by itself: the log says what is wrong. Fix it, then `systemctl start
   update).
 - A stop that survives restarts: `touch /opt/sigbot/data/KILL` on the server (no new entries while the file exists;
   exits go on). `/resume` does not remove it; `rm /opt/sigbot/data/KILL` does.
-- `systemctl stop sigbot` stops the process. It starts again on a reboot or an update unless you also run
-  `systemctl disable sigbot`.
+- `systemctl stop sigbot` stops the process; it starts again on a reboot unless you also run
+  `systemctl disable sigbot`. A disabled bot stays stopped through updates too.
 
 ## Data credits
 
