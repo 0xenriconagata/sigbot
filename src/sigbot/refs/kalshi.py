@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 import httpx
 
-from .models import RefQuote, first_keys
+from .models import RefQuote, first_keys, source_down
 
 BASE = "https://api.elections.kalshi.com/trade-api/v2"
 CHUNK = 50
@@ -32,33 +32,37 @@ class KalshiClient:
         self.clock = clock
         self.sleep = sleep
 
-    def _get(self, path: str, **params: Any) -> Dict[str, Any]:
-        for attempt in range(4):
+    def _get(self, path: str, attempts: int = 4, **params: Any) -> Dict[str, Any]:
+        """Retries a 429 or 5xx with back-off. Price reads use one attempt: the engine retries the source later."""
+        for attempt in range(attempts):
             r = self.http.get(path, params={k: v for k, v in params.items() if v is not None})
-            if r.status_code == 429 or r.status_code >= 500:
+            if (r.status_code == 429 or r.status_code >= 500) and attempt + 1 < attempts:
                 self.sleep(2.0 ** attempt)
                 continue
             r.raise_for_status()
             return r.json()
-        r.raise_for_status()
-        return r.json()
+        raise ValueError("attempts must be at least 1")
 
     def quotes(self, tickers: Iterable[str]) -> Dict[str, RefQuote]:
         """A failed chunk or a malformed market is logged and skipped: one bad ticker must not cost every race its
-        fair value. Raises (the last error) only when every chunk failed."""
+        fair value. An outage (source_down) ends the run and keeps what came before it. Raises (the last error)
+        when no chunk succeeded."""
         ids = list(dict.fromkeys(t for t in tickers if t))
         out: Dict[str, RefQuote] = {}
         now = self.clock()
         chunks = [ids[i:i + CHUNK] for i in range(0, len(ids), CHUNK)]
         failed, last_error = 0, None
-        for chunk in chunks:
+        for n, chunk in enumerate(chunks):
             try:
-                markets = self._get("/markets", tickers=",".join(chunk), limit=200).get("markets") or []
+                markets = self._get("/markets", attempts=1, tickers=",".join(chunk), limit=200).get("markets") or []
                 if not isinstance(markets, list):
                     raise ValueError(f"markets is a {type(markets).__name__}, not a list")
             except Exception as e:
                 failed, last_error = failed + 1, e
                 log.warning("Kalshi prices for %s failed: %s: %s", first_keys(chunk), type(e).__name__, e)
+                if source_down(e):
+                    failed += len(chunks) - n - 1  # not requested this cycle
+                    break
                 continue
             for m in markets:
                 try:

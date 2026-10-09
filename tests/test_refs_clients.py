@@ -59,7 +59,7 @@ def test_kalshi_skips_a_malformed_record_and_a_failed_chunk(monkeypatch, caplog)
     respx.get(f"{KBASE}/markets").mock(side_effect=kalshi_reply)
     k = KalshiClient(http=httpx.Client(base_url=KBASE), clock=lambda: 1000.0, sleep=lambda s: None)
     with caplog.at_level(logging.WARNING):
-        q = k.quotes(["OK-D", "BAD-R"])
+        q = k.quotes(["BAD-R", "OK-D"])
     assert set(q) == {"OK-D"} and q["OK-D"].bid == 0.62
     assert "BAD-R" in caplog.text and "JUNK-OK-D" in caplog.text
 
@@ -77,7 +77,7 @@ def test_kalshi_raises_only_when_every_chunk_failed(monkeypatch):
 def poly_reply(request):
     token = json.loads(request.content)[0]["token_id"]
     if token.startswith("bad"):
-        return httpx.Response(500, text="oops")
+        return httpx.Response(400, text="unknown token")
     return httpx.Response(200, json=[
         {"asset_id": token, "bids": [{"price": "0.61", "size": "100"}], "asks": [{"price": "0.63", "size": "70"}]},
         {"asset_id": "junk-" + token, "bids": [{"price": "0.61"}], "asks": []}])
@@ -89,7 +89,7 @@ def test_poly_skips_a_malformed_record_and_a_failed_chunk(monkeypatch, caplog):
     respx.post(f"{CLOB}/books").mock(side_effect=poly_reply)
     p = PolyClient(gamma=httpx.Client(base_url=GAMMA), clob=httpx.Client(base_url=CLOB), clock=lambda: 5.0)
     with caplog.at_level(logging.WARNING):
-        q = p.quotes(["tok1", "bad2"])
+        q = p.quotes(["bad2", "tok1"])
     assert set(q) == {"tok1"} and (q["tok1"].bid, q["tok1"].ask) == (0.61, 0.63)
     assert "bad2" in caplog.text and "junk-tok1" in caplog.text
 
@@ -102,3 +102,62 @@ def test_poly_raises_only_when_every_chunk_failed(monkeypatch):
     with pytest.raises(httpx.HTTPStatusError):
         p.quotes(["bad1", "bad2"])
     assert p.quotes([]) == {}
+
+
+def kalshi_outage(request):
+    ticker = request.url.params["tickers"]
+    if ticker.startswith("DOWN"):
+        return httpx.Response(503, text="unavailable")
+    return kalshi_reply(request)
+
+
+@respx.mock
+def test_kalshi_stops_at_an_outage_without_retrying_price_reads(monkeypatch):
+    monkeypatch.setattr(kalshi, "CHUNK", 1)
+    route = respx.get(f"{KBASE}/markets").mock(side_effect=kalshi_outage)
+    sleeps = []
+    k = KalshiClient(http=httpx.Client(base_url=KBASE), clock=lambda: 1000.0, sleep=sleeps.append)
+    with pytest.raises(httpx.HTTPStatusError):
+        k.quotes(["DOWN-1", "DOWN-2", "DOWN-3"])
+    assert route.call_count == 1 and sleeps == []  # one request, no back-off: the engine retries the source later
+
+
+@respx.mock
+def test_kalshi_keeps_the_chunks_it_got_before_an_outage(monkeypatch):
+    monkeypatch.setattr(kalshi, "CHUNK", 1)
+    route = respx.get(f"{KBASE}/markets").mock(side_effect=kalshi_outage)
+    k = KalshiClient(http=httpx.Client(base_url=KBASE), clock=lambda: 1000.0, sleep=lambda s: None)
+    q = k.quotes(["OK-D", "DOWN-R", "OK-X"])
+    assert set(q) == {"OK-D"} and route.call_count == 2  # OK-X is not requested this cycle
+
+
+@respx.mock
+def test_kalshi_discovery_still_retries():
+    route = respx.get(f"{KBASE}/series").mock(side_effect=[
+        httpx.Response(503), httpx.Response(429), httpx.Response(200, json={"series": [{"ticker": "SENATETX"}]})])
+    sleeps = []
+    k = KalshiClient(http=httpx.Client(base_url=KBASE), clock=lambda: 1000.0, sleep=sleeps.append)
+    assert k.series_tickers() == ["SENATETX"] and route.call_count == 3 and sleeps == [1.0, 2.0]
+
+
+def poly_outage(request):
+    token = json.loads(request.content)[0]["token_id"]
+    if token.startswith("slow"):
+        raise httpx.ReadTimeout("timed out", request=request)
+    if token.startswith("busy"):
+        return httpx.Response(429, text="slow down")
+    return poly_reply(request)
+
+
+@respx.mock
+@pytest.mark.parametrize("down", ["slow", "busy"])
+def test_poly_stops_at_a_timeout_or_429(monkeypatch, down):
+    monkeypatch.setattr(polymarket, "CHUNK", 1)
+    route = respx.post(f"{CLOB}/books").mock(side_effect=poly_outage)
+    p = PolyClient(gamma=httpx.Client(base_url=GAMMA), clob=httpx.Client(base_url=CLOB), clock=lambda: 5.0)
+    with pytest.raises(httpx.HTTPError):
+        p.quotes([f"{down}1", f"{down}2", f"{down}3"])
+    assert route.call_count == 1
+    route.reset()
+    q = p.quotes(["tok1", f"{down}2", "tok3"])
+    assert set(q) == {"tok1"} and route.call_count == 2  # what came before the outage is kept

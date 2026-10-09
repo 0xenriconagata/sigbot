@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 import httpx
 
-from .models import RefQuote, first_keys
+from .models import RefQuote, first_keys, source_down
 
 GAMMA = "https://gamma-api.polymarket.com"
 CLOB = "https://clob.polymarket.com"
@@ -29,13 +29,14 @@ class PolyClient:
 
     def quotes(self, token_ids: Iterable[str]) -> Dict[str, RefQuote]:
         """A failed chunk or a malformed book is logged and skipped: one bad token must not cost every race its
-        fair value. Raises (the last error) only when every chunk failed."""
+        fair value. An outage (source_down) ends the run and keeps what came before it. Raises (the last error)
+        when no chunk succeeded."""
         ids = list(dict.fromkeys(t for t in token_ids if t))
         out: Dict[str, RefQuote] = {}
         now = self.clock()
         chunks = [ids[i:i + CHUNK] for i in range(0, len(ids), CHUNK)]
         failed, last_error = 0, None
-        for chunk in chunks:
+        for n, chunk in enumerate(chunks):
             try:
                 r = self.clob.post("/books", json=[{"token_id": t} for t in chunk])
                 r.raise_for_status()
@@ -45,6 +46,9 @@ class PolyClient:
             except Exception as e:
                 failed, last_error = failed + 1, e
                 log.warning("Polymarket prices for %s failed: %s: %s", first_keys(chunk), type(e).__name__, e)
+                if source_down(e):
+                    failed += len(chunks) - n - 1  # not requested this cycle
+                    break
                 continue
             for b in books:
                 try:
