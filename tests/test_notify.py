@@ -31,10 +31,11 @@ def test_alert_is_rate_limited():
 
 @respx.mock
 def test_disabled_without_token():
+    route = respx.route(host="api.telegram.org").mock(return_value=httpx.Response(200, json={}))
     tg = Telegram("", "", http=httpx.Client())
     assert not tg.enabled
     tg.send("nothing happens")
-    assert respx.calls.call_count == 0
+    assert not route.called  # send() swallows errors, so only a matching route can prove nothing was sent
 
 
 @respx.mock
@@ -75,11 +76,11 @@ def test_a_failing_command_does_not_drop_the_next_one():
 
 @respx.mock
 def test_the_token_never_reaches_the_httpx_request_log(caplog):
-    respx.post(f"{API}/bot123:SECRET/sendMessage").mock(return_value=httpx.Response(200, json={"ok": True}))
-    respx.get(f"{API}/bot123:SECRET/getUpdates").mock(return_value=httpx.Response(200, json={"result": [
+    respx.post(f"{API}/bot456:LOGSECRET/sendMessage").mock(return_value=httpx.Response(200, json={"ok": True}))
+    respx.get(f"{API}/bot456:LOGSECRET/getUpdates").mock(return_value=httpx.Response(200, json={"result": [
         {"update_id": 1, "message": {"chat": None, "text": "/stop"}}]}))
-    tg = Telegram("123:SECRET", "42", http=httpx.Client())
+    tg = Telegram("456:LOGSECRET", "42", http=httpx.Client())
     with caplog.at_level(logging.INFO, logger="httpx"):
         tg.send("hello")
         assert tg.poll(0) == ([("None", "/stop")], 2)  # a malformed update is skipped over, not a crash
-    assert "HTTP Request" in caplog.text and "SECRET" not in caplog.text
+    assert "HTTP Request" in caplog.text and "LOGSECRET" not in caplog.text

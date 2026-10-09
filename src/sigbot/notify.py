@@ -44,7 +44,10 @@ class _RedactToken(logging.Filter):
         self.token = token
 
     def filter(self, record: logging.LogRecord) -> bool:
-        text = record.getMessage()
+        try:
+            text = record.getMessage()
+        except Exception:  # a malformed record is the handler's to report, never the caller's
+            return True
         if self.token in text:
             record.msg, record.args = text.replace(self.token, "<token>"), ()
         return True
@@ -60,8 +63,9 @@ class Telegram:
         self.send_http = http or httpx.Client(timeout=5.0)  # a slow Telegram must not stall a trading cycle
         self.clock = clock
         self._last_alert: Dict[str, float] = {}
-        if token:
-            logging.getLogger("httpx").addFilter(_RedactToken(token))
+        httpx_log = logging.getLogger("httpx")
+        if token and not any(isinstance(f, _RedactToken) and f.token == token for f in httpx_log.filters):
+            httpx_log.addFilter(_RedactToken(token))
 
     def redact(self, text: str) -> str:
         """httpx error messages embed the URL, which holds the bot token: never let it reach a log."""
