@@ -41,6 +41,7 @@ log = logging.getLogger(__name__)
 EQUITY_EVERY = 300.0
 FAIR_LOG_EVERY = 300.0
 REF_RETRY_S = 60.0  # after a reference failure: a source stuck in its retries must not slow every cycle's exits
+CATALOG_SUSPECT_MAX = 4  # a list missing known markets is refused this many refreshes in a row (~1 h), then accepted
 
 
 def utc_day(ts: float) -> str:
@@ -63,7 +64,8 @@ class Engine:
         self.fair: Dict[str, FairValue] = {}
         self.books: Dict[str, Book] = {}
         self._book_budget = 0
-        self._next_ref = -math.inf
+        self._next_ref: Dict[str, float] = {}  # per reference source
+        self._suspect_lists = 0  # market-list refreshes in a row that were missing known markets
         self._next_equity = -math.inf
         self._next_fair_log = -math.inf
         self._next_catalog: Optional[float] = None  # the catalog was built just before start-up
@@ -86,26 +88,28 @@ class Engine:
     # ---- data ----
 
     def _refresh_refs(self, now: float) -> None:
-        """Each source on its own: one source's outage must not throw away the other's fresh quotes."""
+        """Each source on its own schedule: one source's outage must neither throw away nor slow down the other."""
         rows = [r for rs in self.mapping.values() for r in rs if r.status != "off"]
-        failed = False
         for name, client, keys in (("Kalshi", self.kalshi, [r.kalshi for r in rows]),
                                    ("Polymarket", self.poly, [r.poly for r in rows])):
+            if now < self._next_ref.get(name, -math.inf):
+                continue
             try:
                 fresh = client.quotes(keys)
             except Exception as e:  # an outage or a malformed payload: keep the last quotes, keep running
-                failed = True
                 log.warning("%s prices failed: %s: %s", name, type(e).__name__, e)
                 self.telegram.alert(f"ref-error-{name}", f"{name} prices failed (keeping the last ones): "
                                                          f"{type(e).__name__}")
+                self._next_ref[name] = now + max(REF_RETRY_S, self.cfg.ref_poll_s)
                 continue
             self.ref.update(fresh)
             self.store.record_ref_quotes(fresh.values())
-        self._next_ref = now + (max(REF_RETRY_S, self.cfg.ref_poll_s) if failed else self.cfg.ref_poll_s)
+            self._next_ref[name] = now + self.cfg.ref_poll_s
 
     def _refresh_catalog(self, now: float) -> None:
-        """Re-read the market list: pay out holdings in settled markets, pick up new ones. A list that lost a
-        held market without settling it, or every open race, is not trusted: the current one is kept."""
+        """Re-read the market list: pay out holdings in settled markets, pick up new ones. A list from which
+        known markets (held, or in the current catalog) are simply absent is not trusted for up to
+        CATALOG_SUSPECT_MAX refreshes in a row; markets that are present but settled or closed are fine."""
         try:
             catalog = Catalog.build(self.api.markets(status="any"))
         except Exception as e:  # an outage or a malformed payload: keep the current list
@@ -128,14 +132,21 @@ class Engine:
             realized = self.ledger.settle(h, payout, now, outcome)
             self.telegram.send(f"Settled {outcome}: {h.race} {h.side.upper()} x{h.qty:.0f} paid {payout:.2f} "
                                f"({realized:+,.0f})")
-        vanished = sorted({h.exchange_id for h in self.ledger.snapshot()} - set(catalog.market_of_exchange))
-        if vanished or (self.catalog.races and not catalog.races):
-            log.warning("market list looks incomplete (%d open races, held markets missing: %s)",
-                        len(catalog.races), vanished)
-            self.telegram.alert("catalog-suspect", f"Market list looks incomplete ({len(catalog.races)} open races"
-                                                   f"{'; held markets missing: ' + ', '.join(vanished) if vanished else ''}"
-                                                   f"): keeping the current one.", every=3600)
-            return
+        known = {h.exchange_id for h in self.ledger.snapshot()} | set(self.catalog.by_exchange)
+        missing = sorted(known - set(catalog.market_of_exchange))
+        if missing:
+            self._suspect_lists += 1
+            shown = ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else "")
+            log.warning("market list missing %d known markets (%s), refresh %d", len(missing), shown,
+                        self._suspect_lists)
+            if self._suspect_lists < CATALOG_SUSPECT_MAX:
+                self.telegram.alert("catalog-suspect", f"Market list looks incomplete ({len(missing)} known "
+                                                       f"markets missing: {shown}): keeping the current one.",
+                                    every=3600)
+                return
+            self.telegram.send(f"Market list still missing {len(missing)} known markets after "
+                               f"{self._suspect_lists} refreshes: accepted. Held ones stay quoted (price stops).")
+        self._suspect_lists = 0
         self._use_catalog(catalog)
 
     def _fair_values(self, now: float) -> Dict[str, FairValue]:
@@ -147,7 +158,7 @@ class Engine:
         if now >= self._next_fair_log:
             self.store.record_fair(now, out.values())
             self._next_fair_log = now + FAIR_LOG_EVERY
-        if out:
+        if out or not (self.catalog.races or self.ledger.of("conv")):  # nothing to value: no outage
             self._last_fair_at = now
         elif self._last_fair_at is None:
             self._last_fair_at = now  # the outage clock starts at the first cycle without one, start-up included
@@ -267,8 +278,7 @@ class Engine:
         check = getattr(self.executor, "check_fills", None)
         if check:
             check(self.quotes, now)
-        if now >= self._next_ref:
-            self._refresh_refs(now)
+        self._refresh_refs(now)  # each source when it is due
         self.fair = self._fair_values(now)
         self.books, self._book_budget = {}, self.cfg.max_books_per_tick
         claimed: set = set()

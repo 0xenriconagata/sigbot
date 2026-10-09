@@ -296,3 +296,56 @@ def test_a_market_list_that_loses_a_held_market_is_not_trusted(world):
     engine.tick()
     assert "S-TX" in engine.catalog.races and "d" in engine.quotes  # the current list is kept: still protected
     assert any("Market list looks incomplete" in m for m in sent)
+
+
+def test_a_market_list_where_everything_settled_is_accepted(world):
+    engine, api, ledger, now, _ = world
+    engine.tick()  # buys D YES in Texas
+    api.market_list = [MarketInfo("m1", "Will the Democratic Party win the Texas Senate?", "settled", ("d",), "YES"),
+                       MarketInfo("m2", "Will the Republican Party win the Texas Senate?", "settled", ("r",), "NO"),
+                       MarketInfo("m3", "Will the Democratic Party win the Ohio Senate?", "settled", ("od",), "NO"),
+                       MarketInfo("m4", "Will the Republican Party win the Ohio Senate?", "settled", ("or",), "YES")]
+    sent = []
+    engine.telegram.send = sent.append
+    now[0] += CFG.catalog_refresh_s + 1
+    engine.tick()
+    assert engine.catalog.races == {} and ledger.holdings == {}  # the tournament is over, not an incomplete list
+    assert not any("incomplete" in m for m in sent)
+    now[0] += 2 * CFG.fair_outage_alert_s
+    engine.tick()
+    assert not any("No fair value" in m for m in sent)  # nothing left to value: no outage alert
+
+
+def test_a_list_missing_a_held_market_is_accepted_after_an_hour(world):
+    engine, api, ledger, now, _ = world
+    engine.tick()  # buys D YES in Texas
+    set_market(api, "d", 0.60, 0.61)  # above its price stop: the position stays open throughout
+    api.market_list = [MarketInfo("m3", "Will the Democratic Party win the Ohio Senate?", "open", ("od",), None),
+                       MarketInfo("m4", "Will the Republican Party win the Ohio Senate?", "open", ("or",), None),
+                       MarketInfo("m5", "Will the Democratic Party win the Iowa Senate?", "open", ("id",), None),
+                       MarketInfo("m6", "Will the Republican Party win the Iowa Senate?", "open", ("ir",), None)]
+    for _ in range(3):
+        now[0] += CFG.catalog_refresh_s + 1
+        engine.tick()
+        assert "S-IA" not in engine.catalog.races
+    now[0] += CFG.catalog_refresh_s + 1
+    engine.tick()
+    assert "S-IA" in engine.catalog.races and "d" in engine.quotes  # accepted; the held market is still quoted
+
+
+def test_a_failing_reference_source_does_not_slow_the_other(world):
+    engine, api, ledger, now, refs = world
+    calls = []
+
+    def kalshi(keys):
+        calls.append(now[0])
+        return refs.q
+
+    def down(keys):
+        raise ConnectionError("polymarket down")
+
+    engine.kalshi.quotes, engine.poly.quotes = kalshi, down
+    for _ in range(5):
+        engine.tick()
+        now[0] += CFG.ref_poll_s
+    assert len(calls) == 5  # Kalshi every REF_POLL_S, although Polymarket backs off
