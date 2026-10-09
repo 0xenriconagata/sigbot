@@ -120,8 +120,17 @@ def test_a_failed_write_changes_nothing(tmp_path):
     with pytest.raises(sqlite3.OperationalError):
         led.apply(fill("buy", 100, 0.40))
     assert led.cash == 1000.0 and led.holdings == {}
+    assert not store.db.in_transaction and store.db.execute("SELECT count(*) FROM holdings").fetchone()[0] == 0
     again = Ledger(Store(tmp_path / "a.sqlite"), "paper", 1000.0)
     assert again.cash == 1000.0 and again.holdings == {}
+
+
+def test_a_failed_batch_write_leaves_no_rows_and_no_open_transaction(tmp_path):
+    store = Store(tmp_path / "b.sqlite")
+    with pytest.raises(sqlite3.ProgrammingError):  # the second row has too few values
+        store._write("INSERT INTO sig_quotes VALUES (?,?,?,?,?)", [(1.0, "a", 0.1, 0.2, 0.15), (1.0, "b", 0.1)])
+    assert not store.db.in_transaction
+    assert store.db.execute("SELECT count(*) FROM sig_quotes").fetchone()[0] == 0
 
 
 def test_restart_keeps_fair_entry_half_taken_and_opened_at(tmp_path):

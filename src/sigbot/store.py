@@ -46,9 +46,8 @@ class Store:
         rows = list(rows)
         if not rows:
             return
-        with self._lock:
+        with self._lock, self.db:  # one transaction: a batch that fails partway leaves no rows behind
             self.db.executemany(sql, rows)
-            self.db.commit()
 
     # ---- market history (only changes are stored) ----
 
