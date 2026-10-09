@@ -32,7 +32,7 @@ python3 -m venv /opt/sigbot/.venv
 /opt/sigbot/.venv/bin/pip install -q /opt/sigbot
 # The code and the venv stay root's and read-only to others; the bot account owns only its data and settings.
 chown -R root:root /opt/sigbot
-chmod -R go-w,a+rX /opt/sigbot
+find /opt/sigbot \( -path /opt/sigbot/data -o -path /opt/sigbot/.env \) -prune -o -exec chmod go-w,a+rX {} +
 chown -R sigbot:sigbot /opt/sigbot/data
 chmod 700 /opt/sigbot/data
 if [ -f /opt/sigbot/.env ]; then chown sigbot:sigbot /opt/sigbot/.env && chmod 600 /opt/sigbot/.env; fi

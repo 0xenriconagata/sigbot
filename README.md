@@ -62,7 +62,13 @@ complete Predictions Cup registration (state/territory). `sigbot check` tells yo
 5. If you corrected `data/mapping.csv` on your PC (`status=manual` or `status=off` rows), copy it over before the
    next step: on your PC `scp data/mapping.csv root@SERVER:/opt/sigbot/data/`, then on the server
    `chown sigbot:sigbot /opt/sigbot/data/mapping.csv`. `map` keeps manual and off rows.
-6. Build and check the mapping, then start:
+6. Optional, once before the first start: run the tests on the server's own Python (pytest goes into a throwaway
+   venv, not into the bot's):
+   ```bash
+   python3 -m venv /tmp/t && /tmp/t/bin/pip install -q '/root/sigbot-src[dev]'
+   cd /root/sigbot-src && /tmp/t/bin/python -m pytest -q
+   ```
+   Then build and check the mapping, and start:
    ```bash
    cd /opt/sigbot
    sudo -u sigbot .venv/bin/sigbot check
@@ -74,7 +80,8 @@ complete Predictions Cup registration (state/territory). `sigbot check` tells yo
    `status=manual`, or `status=off` to drop that source) before `systemctl start sigbot`.
 7. Updating later: repeat steps 2–3. The install stops the bot, replaces the code and starts it again; a bot you
    disabled (`systemctl disable sigbot`) stays stopped. Your `.env` and `data/` (database, mapping, KILL file) are
-   never overwritten.
+   never overwritten. If the install stops with an error, the bot stays stopped: fix the cause and run it again
+   (or `systemctl start sigbot`).
 
 ### Day to day on the server
 
@@ -86,6 +93,7 @@ systemctl status sigbot --no-pager         # running?
 journalctl -u sigbot -n 100 --no-pager     # recent log (also in /opt/sigbot/data/sigbot.log)
 cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot report
 cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot analyze
+du -sh /opt/sigbot/data; df -h /           # disk used by the database and logs; space left on the disk
 ```
 
 If the service stops with exit code 2, it found a configuration problem (a bad `.env` or `mapping.csv`) and will
@@ -110,7 +118,8 @@ not restart by itself: the log says what is wrong. Fix it, then `systemctl start
 - A stop that survives restarts: `touch /opt/sigbot/data/KILL` on the server (no new entries while the file exists;
   exits go on). `/resume` does not remove it; `rm /opt/sigbot/data/KILL` does.
 - `systemctl stop sigbot` stops the process; it starts again on a reboot unless you also run
-  `systemctl disable sigbot`. A disabled bot stays stopped through updates too.
+  `systemctl disable sigbot`. A disabled bot stays stopped through updates too; `systemctl enable --now sigbot`
+  brings it back (enabled again and started).
 
 ## Data credits
 
