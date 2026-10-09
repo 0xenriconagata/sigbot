@@ -104,8 +104,13 @@ def test_arbitrage_basket_bought_held_and_sold(world):
     set_market(api, "or", 0.50, 0.52)  # Ohio YES bids sum to 1.03: buy NO on both at 0.97 per set
     fills = engine.tick()
     assert sorted((f.race, f.reason) for f in fills if f.race == "S-OH") == [("S-OH", "arb-entry")] * 2
+    # The same book a few more cycles: the rest of what it shows can be bought, but the bot's own fills never refill
+    for _ in range(3):
+        now[0] += 10
+        engine.tick()
     sets = ledger.of("arb", "S-OH")[0].qty
-    # Still a buy (bids sum 1.01) and a sale would pay 0.98: no churn, the basket grows instead
+    assert sets <= 1000
+    # New orders at new prices, still a buy (bids sum 1.01), and a sale would pay 0.98: no churn, the basket grows
     now[0] += 10
     set_market(api, "od", 0.52, 0.525)
     set_market(api, "or", 0.49, 0.495)
@@ -350,6 +355,17 @@ def test_a_failing_reference_source_does_not_slow_the_other(world):
         engine.tick()
         now[0] += CFG.ref_poll_s
     assert len(calls) == 5  # Kalshi every REF_POLL_S, although Polymarket backs off
+
+
+def test_an_unchanged_book_is_not_bought_again_every_cycle(world):
+    engine, api, ledger, now, _ = world
+    set_market(api, "od", 0.53, 0.55, bid_qty=120)
+    set_market(api, "or", 0.50, 0.52, bid_qty=120)  # bids sum to 1.03: a basket, with 120 shares on each leg's bid
+    for _ in range(10):
+        engine.tick()
+        now[0] += CFG.sig_poll_s
+    held = [h.qty for h in ledger.of("arb", "S-OH")]
+    assert len(held) == 2 and max(held) <= 120  # never more sets than the book ever showed
 
 
 def fresh_refs(refs, now):

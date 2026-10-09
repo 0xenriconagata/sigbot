@@ -6,8 +6,11 @@ still be there a few seconds later (the market maker and other bots race for the
 each paper fill is checked one cycle later: if the price it got is no longer available, the fill
 is marked "contested". `sigbot report` shows the contested share; only uncontested practice profit
 should count towards going live.
-Liquidity used by one intent is gone for the next one in the same tick. A basket's legs fill the
-same number of sets, the smallest any leg can do.
+Liquidity used by one intent is gone for the next one in the same tick, and for later ticks too:
+an unchanged book shows the shares the bot already took, so they are subtracted from that price
+level until the price leaves the book (refreshed or traded away). No refill is assumed, which errs
+on the small side; the memory is lost on a restart. A basket's legs fill the same number of sets,
+the smallest any leg can do.
 """
 from __future__ import annotations
 
@@ -27,19 +30,27 @@ class PaperExecutor:
         self.ledger = ledger
         self.clock = clock
         self.pending: List[Fill] = []  # fills to check against the next cycle's quotes
+        self.consumed: Dict[Tuple[str, str, float], float] = {}  # (exchange, "bids"|"asks", yes price) → shares taken
 
     def execute(self, intents: List[Intent], books: Mapping[str, Book]) -> List[Fill]:
         depth: Dict[Tuple[str, str], List[List[float]]] = {}  # (exchange, "bids"|"asks") → [[yes price, qty]]
 
-        def levels(i: Intent) -> Optional[List[List[float]]]:
+        def book_side(i: Intent) -> Tuple[str, str]:
             check_side(i.side, i.action)  # a YES/NO mix-up inverts every price: fail loudly
+            return i.exchange_id, "asks" if (i.side == "yes") == (i.action == "buy") else "bids"
+
+        def levels(i: Intent) -> Optional[List[List[float]]]:
+            key = book_side(i)
             b = books.get(i.exchange_id)
             if b is None:
                 return None
-            yes_side = "asks" if (i.side == "yes") == (i.action == "buy") else "bids"
-            key = (i.exchange_id, yes_side)
             if key not in depth:
-                depth[key] = [[l.price, l.quantity] for l in (b.asks if yes_side == "asks" else b.bids)]
+                shown = b.asks if key[1] == "asks" else b.bids
+                prices = {l.price for l in shown}
+                for gone in [k for k in self.consumed if k[:2] == key and k[2] not in prices]:
+                    del self.consumed[gone]  # that level was refreshed or traded away: a new one is fresh
+                left = [[l.price, l.quantity - self.consumed.get((*key, l.price), 0.0)] for l in shown]
+                depth[key] = [l for l in left if l[1] > 1e-9]
             return depth[key]
 
         def fillable(i: Intent) -> int:
@@ -59,6 +70,7 @@ class PaperExecutor:
 
         def take(i: Intent, qty: int) -> Optional[Fill]:
             lv = levels(i)
+            key = book_side(i)
             left, notional = qty, 0.0
             for level in lv or []:
                 if left <= 0:
@@ -68,6 +80,7 @@ class PaperExecutor:
                 level[1] -= n
                 left -= n
                 notional += n * px
+                self.consumed[(*key, level[0])] = self.consumed.get((*key, level[0]), 0.0) + n
             if lv is not None:
                 lv[:] = [l for l in lv if l[1] > 1e-9]
             if qty <= 0:

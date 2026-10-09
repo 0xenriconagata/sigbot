@@ -202,6 +202,38 @@ def test_booked_fills_are_still_checked_when_a_later_write_fails():
     assert [f.exchange_id for f in ex.pending] == ["d"]
 
 
+def test_paper_never_takes_the_same_displayed_shares_twice():
+    led = ledger(1000.0)
+    ex = PaperExecutor(led, clock=lambda: 1.0)
+    books = {"d": book("d", [], [(0.58, 100), (0.59, 100)])}
+    assert [f.qty for f in ex.execute([conv(qty=60, limit=0.58)], books)] == [60]
+    assert [f.qty for f in ex.execute([conv(qty=60, limit=0.58)], books)] == [40]  # the same book, one cycle later
+    assert ex.execute([conv(qty=60, limit=0.58)], books) == []
+    fills = ex.execute([conv(qty=60, limit=0.59)], books)
+    assert [(f.qty, f.price) for f in fills] == [(60, 0.59)]  # the next level was never touched
+
+
+def test_a_level_that_leaves_the_book_and_comes_back_is_fresh_liquidity():
+    led = ledger(1000.0)
+    ex = PaperExecutor(led, clock=lambda: 1.0)
+    full = {"d": book("d", [], [(0.58, 100)])}
+    assert [f.qty for f in ex.execute([conv(qty=100, limit=0.58)], full)] == [100]
+    assert ex.execute([conv(qty=100, limit=0.58)], {"d": book("d", [], [(0.60, 100)])}) == []  # 0.58 traded away
+    assert [f.qty for f in ex.execute([conv(qty=100, limit=0.58)], full)] == [100]  # a new order at 0.58
+
+
+def test_sells_into_the_bids_are_remembered_the_same_way():
+    led = ledger(1000.0)
+    ex = PaperExecutor(led, clock=lambda: 1.0)
+    ex.execute([conv(qty=200, limit=0.62)], {"d": book("d", [], [(0.62, 1000)])})
+    books = {"d": book("d", [(0.60, 100)], [(0.62, 1000)])}
+    assert [f.qty for f in ex.execute([conv(action="sell", qty=60, limit=0.60)], books)] == [60]
+    assert [f.qty for f in ex.execute([conv(action="sell", qty=60, limit=0.60)], books)] == [40]
+    assert led.of("conv")[0].qty == 100
+    # NO trades read the opposite YES side: buying NO hits the same bids, so it finds nothing left either
+    assert ex.execute([conv(side="no", qty=10, limit=0.40)], books) == []
+
+
 def test_paper_rejects_a_side_that_is_not_lower_case():
     ex = PaperExecutor(ledger(1000.0))
     with pytest.raises(ValueError):
