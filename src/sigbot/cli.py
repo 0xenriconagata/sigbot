@@ -59,8 +59,9 @@ def _mapping(cfg: Settings):
     """mapping.csv rows; a bad row is a configuration error to fix, not a crash with a traceback."""
     try:
         return load_mapping(cfg.mapping_path)
-    except ValueError as e:
-        raise ConfigError(str(e)) from e
+    except ValueError as e:  # a bad status, or a file saved in another encoding
+        msg = str(e)
+        raise ConfigError(msg if str(cfg.mapping_path) in msg else f"{cfg.mapping_path}: {msg}") from e
 
 
 def cmd_check(cfg: Settings, api: Optional[SigApi] = None) -> int:
@@ -80,11 +81,12 @@ def cmd_check(cfg: Settings, api: Optional[SigApi] = None) -> int:
 
 
 def cmd_map(cfg: Settings) -> int:
+    current = _mapping(cfg)  # a bad mapping.csv fails before any network call
     api = make_api(cfg)
     cat = Catalog.build(api.markets())
     kalshi, poly = KalshiClient(), PolyClient()
     print(f"Discovering {len(cat.races)} races on Kalshi and Polymarket...")
-    merged = merge(_mapping(cfg), discover_kalshi(kalshi, cat.races), discover_poly(poly, cat.races))
+    merged = merge(current, discover_kalshi(kalshi, cat.races), discover_poly(poly, cat.races))
     save_mapping(cfg.mapping_path, merged.values())
     races = by_race(merged)
     quotes = {**kalshi.quotes(r.kalshi for rs in races.values() for r in rs),
@@ -132,19 +134,20 @@ def cmd_run(cfg: Settings) -> int:
     if cfg.live:
         print("Live trading is not built yet: set STAGE=paper.")
         return 2
+    mapping = by_race(_mapping(cfg))  # a bad mapping.csv fails before any network call
     setup_logging(cfg.log_path)
     api = make_api(cfg)
     catalog = Catalog.build(api.markets())
     store = Store(cfg.db_path)
     ledger = Ledger(store, "paper", cfg.paper_start_cash)
     telegram, control = Telegram(cfg.telegram_token, cfg.telegram_chat_id), Control()
-    engine = Engine(cfg, api, catalog, by_race(_mapping(cfg)), KalshiClient(), PolyClient(),
+    engine = Engine(cfg, api, catalog, mapping, KalshiClient(), PolyClient(),
                     store, ledger, PaperExecutor(ledger), telegram, control)
     CommandListener(telegram, control, engine.status_text).start()
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     try:
-        engine.run(stop)
+        engine.run(stop, sleep=stop.wait)  # SIGTERM ends the wait between cycles at once
     except KeyboardInterrupt:
         stop.set()
     return 0

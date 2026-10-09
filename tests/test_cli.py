@@ -67,3 +67,12 @@ def test_a_bad_mapping_row_is_a_config_error_not_a_crash(tmp_path):
     c.mapping_path.write_text("race,party,kalshi,poly,status,note\nS-TX,D,KXSENATETX-26-D,,manaul,\n", encoding="utf-8")
     with pytest.raises(ConfigError, match="manaul"):
         cli.cmd_analyze(c)  # raises before any network call
+
+
+def test_run_and_map_reject_a_bad_mapping_before_any_network_call(tmp_path):
+    c = cfg(tmp_path)
+    c.mapping_path.write_text("race,party,kalshi,poly,status,note\nS-TX,D,KXSENATETX-26-D,,manaul,\n", encoding="utf-8")
+    with respx.mock:  # nothing is mocked: any request would raise instead of the ConfigError
+        for command in (cli.cmd_run, cli.cmd_map):
+            with pytest.raises(ConfigError, match="manaul"):
+                command(c)
