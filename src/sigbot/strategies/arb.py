@@ -31,10 +31,15 @@ def screen_entry(race: Race, quotes: Mapping[str, Quote], cfg: Settings) -> Opti
 
 
 def size_entry(race: Race, books: Mapping[str, Book], cfg: Settings, max_sets: Optional[int] = None) -> List[Intent]:
+    """NO on every leg, walked together while each set still clears ARB_MIN_PROFIT. Never more than
+    ARB_MAX_SETS; nothing when max_sets is 0 or a leg has no book."""
+    if any(l.exchange_id not in books for l in race.legs):
+        return []
     payout = len(race.legs) - 1
+    cap = cfg.arb_max_sets if max_sets is None else min(max_sets, cfg.arb_max_sets)
     ladders = [books[l.exchange_id].ladder("no", "buy") for l in race.legs]
     r = walk_sets(ladders, lambda prices: payout - sum(prices) > cfg.arb_min_profit + 1e-9,
-                  max_sets or cfg.arb_max_sets, cfg.arb_depth_frac)
+                  cap, cfg.arb_depth_frac)
     if r is None or r[0] < cfg.min_order_qty:
         return []
     sets, limits = r
@@ -43,8 +48,9 @@ def size_entry(race: Race, books: Mapping[str, Book], cfg: Settings, max_sets: O
 
 
 def held_sets(race: Race, holdings: List[Holding]) -> Optional[Tuple[int, float]]:
-    """(sets, cost per set) when NO is held evenly on every leg of the race, else None."""
-    by_ex: Dict[str, Holding] = {h.exchange_id: h for h in holdings if h.race == race.key and h.side == "no"}
+    """(sets, cost per set) when the arb strategy holds NO evenly on every leg of the race, else None."""
+    by_ex: Dict[str, Holding] = {h.exchange_id: h for h in holdings
+                                 if h.strategy == "arb" and h.race == race.key and h.side == "no"}
     if len(race.legs) < 2 or any(l.exchange_id not in by_ex for l in race.legs):
         return None
     qty = [by_ex[l.exchange_id].qty for l in race.legs]
@@ -71,6 +77,8 @@ def screen_exit(race: Race, quotes: Mapping[str, Quote], bar: float) -> bool:
 
 
 def size_exit(race: Race, books: Mapping[str, Book], sets_held: int, bar: float, cfg: Settings) -> List[Intent]:
+    if any(l.exchange_id not in books for l in race.legs):
+        return []
     ladders = [books[l.exchange_id].ladder("no", "sell") for l in race.legs]
     r = walk_sets(ladders, lambda prices: sum(prices) >= bar - 1e-9, sets_held, cfg.arb_depth_frac)
     if r is None:

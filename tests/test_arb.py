@@ -84,3 +84,35 @@ def test_walk_sets_keeps_limits_current_when_legs_advance_on_different_iteration
     b = [Level(0.50, 150), Level(0.52, 200)]
     sets, limits = walk_sets([a, b], lambda p: 1 - sum(p) > 0.05, 1000)
     assert sets == 300 and limits == [0.41, 0.52]
+
+
+def test_held_sets_ignores_other_strategies():
+    holds = [Holding("conv", "S-TX", "d", "no", 50, 20), Holding("arb", "S-TX", "d", "no", 300, 300 * 0.38),
+             Holding("arb", "S-TX", "r", "no", 300, 300 * 0.59), Holding("conv", "S-TX", "r", "no", 50, 20)]
+    sets, cps = arb.held_sets(RACE, holds)
+    assert sets == 300 and cps == pytest.approx(0.97)
+
+
+def test_size_entry_caps_sets_and_skips_missing_books():
+    books = {"d": book("d", [(0.62, 10000)], [(0.64, 100)]), "r": book("r", [(0.41, 10000)], [(0.43, 100)])}
+    assert [i.qty for i in arb.size_entry(RACE, books, CFG)] == [2000, 2000]  # ARB_MAX_SETS
+    assert [i.qty for i in arb.size_entry(RACE, books, CFG, max_sets=5000)] == [2000, 2000]
+    assert [i.qty for i in arb.size_entry(RACE, books, CFG, max_sets=300)] == [300, 300]
+    assert arb.size_entry(RACE, books, CFG, max_sets=0) == []
+    assert arb.size_entry(RACE, {"d": books["d"]}, CFG) == []
+    assert arb.size_exit(RACE, {"d": books["d"]}, 300, 1.005, CFG) == []
+
+
+def test_walk_sets_with_a_fractional_cap_stops():
+    sets, _ = walk_sets([[Level(0.40, 100)], [Level(0.50, 100)]], lambda p: True, 10.5)
+    assert sets == 10
+
+
+def test_three_leg_basket_pays_k_minus_one():
+    race = Race("S-NE", tuple(Leg("S-NE", p, f"m{p}", p.lower(), p) for p in ("D", "I", "R")))
+    quotes = {"d": Quote("d", "mD", 0.50, 0.52, None), "i": Quote("i", "mI", 0.30, 0.32, None),
+              "r": Quote("r", "mR", 0.22, 0.24, None)}
+    assert arb.screen_entry(race, quotes, CFG) == pytest.approx(0.02)
+    books = {ex: book(ex, [(q.bid, 400)], [(q.ask, 100)]) for ex, q in quotes.items()}
+    intents = arb.size_entry(race, books, CFG)
+    assert [(i.exchange_id, i.qty, i.limit) for i in intents] == [("d", 200, 0.5), ("i", 200, 0.7), ("r", 200, 0.78)]

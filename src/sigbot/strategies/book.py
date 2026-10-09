@@ -40,6 +40,7 @@ def walk_sets(ladders: List[Sequence[Level]], ok: Callable[[List[float]], bool],
               depth_frac: float = 1.0) -> Optional[Tuple[int, List[float]]]:
     """Walk several ladders together, one set = one share of every leg, while ok(prices of the
     current levels) holds. Returns (sets, worst price reached per leg), or None."""
+    max_sets = int(max_sets)  # a fractional cap would leave `take` at 0 and loop forever
     ladders = [[Level(l.price, int(l.quantity * depth_frac)) for l in lad] for lad in ladders]
     ladders = [[l for l in lad if l.quantity >= 1] for lad in ladders]
     if not ladders or any(not lad for lad in ladders):
