@@ -48,7 +48,7 @@ def _state(name: str) -> Optional[str]:
 
 def parse_title(title: str) -> Optional[Tuple[str, str]]:
     """Title → (race key, party code), or None if the title is not a race market."""
-    m = _TITLE.match(title.strip().replace("'", "'"))
+    m = _TITLE.match(title.strip().replace("’", "'"))
     if not m:
         return None
     party, control, target = PARTIES[m.group(1).lower()], m.group(2), m.group(3).strip()

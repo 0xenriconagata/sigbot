@@ -30,6 +30,7 @@ from sigbot.sig.models import MarketInfo
     ("Will the Democrats win the Texas Senate race?", ("S-TX", "D")),
     ("Will the Democratic candidate win the Texas Senate election?", ("S-TX", "D")),
     ("Will an Independent win the Nebraska Senate race?", ("S-NE", "I")),
+    ("Will the Democratic Party win Pennsylvania’s 7th congressional district?", ("H-PA-07", "D")),
 ])
 def test_parse_title(title, expected):
     assert parse_title(title) == expected
