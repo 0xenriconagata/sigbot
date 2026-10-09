@@ -103,7 +103,9 @@ resting-quote question.
   - Sources more than 8 points apart → no fair value (usually a mapping mistake).
 - **Entry:** fair − price > `CONV_MIN_EDGE` (0.02) + uncertainty. One position per race, best return beyond the
   bar first. Size = ¼ Kelly on the stage's deploy cap, halved when only one source backs the fair value, limited to
-  half of each book level within the bar. The fair value at entry is stored with the position.
+  half of each book level within the bar. The fair value at entry is stored with the position. An entry is skipped
+  when the side's exit price is already within one tick of its own price stop, and a race gets no new fair-value
+  entry for `CONV_STOP_COOLDOWN_H` (12 h) after a stop.
 - **Exits** (stops are anchored to the fair value at entry, so a position bought 3 points under fair does not need
   a 6-point move to stop out):
   - Price stop, needs no reference data: the tournament's own bid, confirmed by the last trade, is 0.05 below the

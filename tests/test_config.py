@@ -52,7 +52,13 @@ def test_secrets_not_in_repr():
                                         ("CONV_KELLY", "-0.1"), ("MAX_BOOKS_PER_TICK", "-1"),
                                         ("ARB_MIN_PROFIT", "-0.005"), ("CONV_MIN_EDGE", "nan"), ("SIG_POLL_S", "inf"),
                                         ("CASH_FLOOR", "nan"), ("CONV_EXIT_BAND", "-0.01"), ("READ_BUDGET", "500"),
-                                        ("WRITE_BUDGET", "31")])
+                                        ("WRITE_BUDGET", "31"), ("CONV_STOP_COOLDOWN_H", "-1"),
+                                        ("CONV_STOP_COOLDOWN_H", "nan")])
 def test_out_of_range_values_rejected(name, value):
     with pytest.raises(ConfigError, match=name):
         load_settings({**BASE, name: value})
+
+
+def test_conv_stop_cooldown_defaults_to_12_hours_and_0_disables_it():
+    assert load_settings(BASE).conv_stop_cooldown_h == 12.0
+    assert load_settings({**BASE, "CONV_STOP_COOLDOWN_H": "0"}).conv_stop_cooldown_h == 0.0

@@ -64,6 +64,7 @@ class Settings:
     conv_stop: float = 0.03  # fair value falls this far below the fair value at entry
     conv_price_stop: float = 0.05  # the tournament's own bid falls this far below the fair value at entry
     conv_max_hold_h: float = 72.0  # time stop: after this, exit at the bid once it is within the uncertainty
+    conv_stop_cooldown_h: float = 12.0  # no new entry in a race this long after a stop there (0 = no cooldown)
     conv_depth_frac: float = 0.5
     # reference prices (Kalshi, Polymarket)
     ref_max_spread: float = 0.04
@@ -121,7 +122,7 @@ def _validate(s: Settings) -> None:
     positive = ("read_budget", "write_budget", "sig_poll_s", "ref_poll_s", "ref_max_age_s", "min_order_qty",
                 "paper_start_cash", "arb_max_sets", "kalshi_min_oi", "poly_min_depth", "catalog_refresh_s",
                 "fair_outage_alert_s", "conv_max_hold_h", "arb_min_profit", "conv_min_edge", "conv_stop")
-    non_negative = ("conv_exit_band", "conv_unc_mult", "cash_floor", "max_books_per_tick")
+    non_negative = ("conv_exit_band", "conv_unc_mult", "cash_floor", "max_books_per_tick", "conv_stop_cooldown_h")
     fractions = ("race_cap_frac", "arb_cap_frac", "net_cap_frac", "daily_loss_frac", "arb_depth_frac",
                  "arb_capital_bound_frac", "arb_early_share", "conv_kelly", "conv_take_half_at", "conv_depth_frac",
                  "conv_price_stop", "ref_max_spread", "ref_max_other", "ref_max_disagree")

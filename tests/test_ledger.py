@@ -77,6 +77,16 @@ def test_store_history_dedupes(tmp_path):
     assert store.latest_equity("paper") == (6.0, 900.0, 1050.0)
 
 
+def test_stopped_races_are_the_recent_price_stops_of_one_mode():
+    store = Store(":memory:")
+    for ts, mode, race, reason in [(100, "paper", "S-TX", "conv-stop"), (200, "paper", "S-OH", "conv-exit"),
+                                   (300, "live", "S-IA", "conv-stop"), (50, "paper", "S-PA", "conv-stop"),
+                                   (150, "paper", "S-TX", "conv-stop")]:
+        store.record_fill(Fill(ts, mode, "conv", race, "x", "yes", "sell", 10, 0.5, reason))
+    assert store.stopped_races("paper", 100) == {"S-TX"}
+    assert store.stopped_races("live", 0) == {"S-IA"} and store.stopped_races("paper", 400) == set()
+
+
 def test_mid_marking_for_the_loss_stop():
     led = Ledger(Store(":memory:"), "paper", 1000.0)
     led.apply(fill("buy", 100, 0.50, ex="1", side="yes"))

@@ -1,4 +1,5 @@
 import threading
+from dataclasses import replace
 
 import pytest
 
@@ -73,7 +74,7 @@ def world():
                        "KR": RefQuote("kalshi", "KR", 0.37, 0.38, 1e6, now[0])})
     refs_p = FakeRefs({})
     api = FakeApi()
-    set_market(api, "d", 0.55, 0.57)
+    set_market(api, "d", 0.58, 0.585)  # fair 0.625: 4 points cheap, the bid a tick above its price stop (0.575)
     set_market(api, "r", 0.42, 0.44)
     set_market(api, "od", 0.50, 0.52)
     set_market(api, "or", 0.47, 0.49)
@@ -194,7 +195,7 @@ def test_stop_request_is_handed_over_once(world):
 
 def test_price_stop_works_without_reference_prices(world):
     engine, api, ledger, now, refs = world
-    engine.tick()  # buys D YES at 0.57 with fair 0.625
+    engine.tick()  # buys D YES at 0.585 with fair 0.625
     assert ledger.of("conv")[0].fair_entry == pytest.approx(0.6255, abs=0.001)
     refs.q = {}  # references gone
     now[0] += 200  # beyond REF_MAX_AGE_S
@@ -222,9 +223,9 @@ def test_catalog_refresh_settles_holdings(world):
 
 def test_contested_paper_fills_are_recorded(world):
     engine, api, ledger, now, _ = world
-    engine.tick()  # buys at 0.57
+    engine.tick()  # buys at 0.585
     now[0] += 10
-    set_market(api, "d", 0.56, 0.60)  # the 0.57 ask is gone before the next cycle
+    set_market(api, "d", 0.56, 0.60)  # the 0.585 ask is gone before the next cycle
     engine.tick()
     assert ledger.store.paper_checks() == (1, 1)
 
@@ -349,3 +350,44 @@ def test_a_failing_reference_source_does_not_slow_the_other(world):
         engine.tick()
         now[0] += CFG.ref_poll_s
     assert len(calls) == 5  # Kalshi every REF_POLL_S, although Polymarket backs off
+
+
+def fresh_refs(refs, now):
+    """The same reference quotes, fetched now: a test that jumps hours ahead would otherwise find them stale."""
+    refs.q = {k: replace(q, fetched_at=now[0]) for k, q in refs.q.items()}
+
+
+def test_an_entry_already_through_its_own_price_stop_is_not_taken(world):
+    engine, api, ledger, now, _ = world
+    # The reviewer's probe: fair 0.625 and a static book 0.555 / 0.56 (last 0.56). A position bought at 0.56 would
+    # have its price stop at 0.575, above the bid: entry and stop alternated every cycle.
+    api.q["d"] = Quote("d", "m", 0.555, 0.56, 0.56)
+    api.b["d"] = Book("d", (Level(0.555, 1000),), (Level(0.56, 1000),))
+    reasons = []
+    for _ in range(8):
+        reasons += [f.reason for f in engine.tick() if f.race == "S-TX"]
+        now[0] += CFG.sig_poll_s
+    assert reasons.count("conv-entry") <= 1 and "conv-stop" not in reasons
+    assert reasons == []  # the exit price is already within a tick of the stop: never entered
+
+
+def test_a_price_stop_blocks_new_entries_in_that_race_for_the_cooldown(world):
+    engine, api, ledger, now, refs = world
+    cooldown = 12 * 3600  # CONV_STOP_COOLDOWN_H
+    assert [f.reason for f in engine.tick()] == ["conv-entry"]  # D YES at 0.585, fair 0.625: price stop at 0.575
+    now[0] += 15
+    api.q["d"] = Quote("d", "m", 0.55, 0.555, 0.55)
+    api.b["d"] = Book("d", (Level(0.55, 1000),), (Level(0.555, 1000),))
+    assert [f.reason for f in engine.tick()] == ["conv-stop"]
+    stopped_at = now[0]
+    set_market(api, "d", 0.58, 0.585)  # the same 4-point gap is back at once
+    for later in (15, 6 * 3600, cooldown):
+        now[0] = stopped_at + later
+        fresh_refs(refs, now)
+        assert engine.tick() == []
+    restarted = Engine(CFG, api, CATALOG, MAPPING, refs, FakeRefs({}), ledger.store, ledger,
+                       PaperExecutor(ledger, engine.clock), Telegram("", ""), Control(), clock=engine.clock)
+    assert restarted.tick() == []  # the cooldown is read from the stored fills: a restart does not reset it
+    now[0] = stopped_at + cooldown + 15
+    fresh_refs(refs, now)
+    assert [f.reason for f in restarted.tick()] == ["conv-entry"]

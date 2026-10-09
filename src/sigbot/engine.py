@@ -240,10 +240,12 @@ class Engine:
                 out += intents
         return out
 
-    def _conv_entries(self, claimed: set) -> List[Intent]:
+    def _conv_entries(self, claimed: set, now: float) -> List[Intent]:
+        cooldown = self.cfg.conv_stop_cooldown_h * 3600
+        stopped = self.store.stopped_races(self.ledger.mode, now - cooldown) if cooldown > 0 else set()
         best = []
         for race_key, fv in self.fair.items():
-            if race_key in claimed or self.ledger.owner(race_key) is not None:
+            if race_key in claimed or race_key in stopped or self.ledger.owner(race_key) is not None:
                 continue
             opps = conv.opportunities(self.catalog.races[race_key], fv, self.quotes, self.cfg)
             if opps:
@@ -282,7 +284,7 @@ class Engine:
         self.fair = self._fair_values(now)
         self.books, self._book_budget = {}, self.cfg.max_books_per_tick
         claimed: set = set()
-        intents = self._exits(now, claimed) + self._arb_entries(claimed) + self._conv_entries(claimed)
+        intents = self._exits(now, claimed) + self._arb_entries(claimed) + self._conv_entries(claimed, now)
         risk_equity = self.equity("mid")
         self._roll_day(now, risk_equity)
         state = RiskState(self.ledger.cash, risk_equity, self.day_start_equity or risk_equity,

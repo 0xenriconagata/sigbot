@@ -7,7 +7,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from .ledger_types import Fill, Holding
 
@@ -150,6 +150,13 @@ class Store:
                                    "order_id, fair FROM fills WHERE mode=? AND ts>=? ORDER BY ts, rowid",
                                    (mode, since)).fetchall()
         return [Fill(*r) for r in rows]
+
+    def stopped_races(self, mode: str, since: float) -> Set[str]:
+        """Races with a fair-value stop since `since`: read from the fills, so a restart keeps the cooldown."""
+        with self._lock:
+            rows = self.db.execute("SELECT DISTINCT race FROM fills WHERE mode=? AND reason='conv-stop' AND ts>=?",
+                                   (mode, since)).fetchall()
+        return {r[0] for r in rows}
 
     def get_kv(self, key: str) -> Optional[str]:
         with self._lock:

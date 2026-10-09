@@ -22,9 +22,10 @@ FV = FairValue("S-TX", {"D": 0.62, "R": 0.38}, 0.005, ("kalshi", "poly"), 0.0, 0
 
 
 def test_opportunities_find_cheap_side():
-    quotes = {"d": Quote("d", "m1", 0.56, 0.58, None), "r": Quote("r", "m2", 0.40, 0.42, None)}
+    quotes = {"d": Quote("d", "m1", 0.575, 0.58, None), "r": Quote("r", "m2", 0.40, 0.42, None)}
     opps = conv.opportunities(RACE, FV, quotes, CFG)
-    # D YES at 0.58 vs fair 0.62: edge 0.04 > 0.025. R NO at 0.60 vs 0.62: edge 0.02 < 0.025.
+    # D YES at 0.58 vs fair 0.62: edge 0.04 > 0.025 (its bid is a tick above the 0.57 price stop).
+    # R NO at 0.60 vs 0.62: edge 0.02 < 0.025.
     assert [(o.exchange_id, o.side) for o in opps] == [("d", "yes")]
     assert opps[0].required == pytest.approx(0.025)
 
@@ -93,14 +94,14 @@ def test_time_stop_after_max_hold():
 
 
 def test_no_side_entry_uses_the_flipped_bid_and_the_no_ladder():
-    quotes = {"d": Quote("d", "m1", 0.56, 0.60, None), "r": Quote("r", "m2", 0.43, 0.45, None)}
+    quotes = {"d": Quote("d", "m1", 0.56, 0.60, None), "r": Quote("r", "m2", 0.42, 0.425, None)}
     opps = conv.opportunities(RACE, FV, quotes, CFG)
-    # R NO costs 1 - 0.43 = 0.57 against a fair 1 - 0.38 = 0.62: edge 0.05 > 0.025
+    # R NO costs 1 - 0.42 = 0.58 against a fair 1 - 0.38 = 0.62: edge 0.04 > 0.025 (NO bid 0.575: above the stop)
     assert [(o.exchange_id, o.side) for o in opps] == [("r", "no")]
-    assert opps[0].price == pytest.approx(0.57) and opps[0].fair == pytest.approx(0.62)
-    b = book("r", [(0.43, 600), (0.42, 1000), (0.41, 1000), (0.40, 5000)], [(0.45, 100)])
-    i = conv.entry_intent(opps[0], b, CFG)  # NO levels 0.57, 0.58, 0.59 are within 0.595; 0.60 is not
-    assert (i.side, i.action, i.limit, i.qty) == ("no", "buy", 0.595, 1300)
+    assert opps[0].price == pytest.approx(0.58) and opps[0].fair == pytest.approx(0.62)
+    b = book("r", [(0.42, 600), (0.41, 1000), (0.40, 1000), (0.39, 5000)], [(0.425, 100)])
+    i = conv.entry_intent(opps[0], b, CFG)  # NO levels 0.58, 0.59 are within 0.595; 0.60 is not
+    assert (i.side, i.action, i.limit, i.qty) == ("no", "buy", 0.595, 800)
     assert i.fair == pytest.approx(0.62)
 
 
@@ -117,6 +118,16 @@ def test_no_side_exits_read_the_flipped_ask_and_last():
     stop = conv.exit_intent(h, None, 0.0, qr(0.45, last=0.46), CFG, 2000.0)  # NO bid 0.55, NO last 0.54
     assert (stop.side, stop.reason, stop.qty, stop.limit) == ("no", "conv-stop", 1000, 0.54)
     assert conv.exit_intent(h, None, 0.0, qr(0.45, last=0.40), CFG, 2000.0) is None  # NO last 0.60: not confirmed
+
+
+def test_an_entry_within_a_tick_of_its_own_price_stop_is_skipped():
+    # D YES, fair 0.62: a position bought now would stop out at a bid under 0.57, so the bid must be 0.575 or more
+    assert conv.opportunities(RACE, FV, {"d": Quote("d", "m1", 0.57, 0.58, None)}, CFG) == []
+    clear = conv.opportunities(RACE, FV, {"d": Quote("d", "m1", 0.575, 0.58, None)}, CFG)
+    assert [(o.exchange_id, o.side) for o in clear] == [("d", "yes")]
+    assert conv.opportunities(RACE, FV, {"d": Quote("d", "m1", None, 0.58, None)}, CFG) == []  # no bid to exit at
+    # R NO, fair 0.62: it costs 1 - 0.42 = 0.58 but sells for 1 - 0.43 = 0.57, within a tick of its 0.57 stop
+    assert conv.opportunities(RACE, FV, {"r": Quote("r", "m2", 0.42, 0.43, None)}, CFG) == []
 
 
 def test_a_zero_price_quote_is_skipped_not_a_crash():

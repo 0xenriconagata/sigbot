@@ -3,7 +3,9 @@
 Entry: buy a side whose price sits below its fair value by more than
 CONV_MIN_EDGE + CONV_UNC_MULT × uncertainty; one position per race, best return beyond the bar
 first; size = CONV_KELLY × Kelly on the stage's deploy cap (halved when only one reference
-source backs the fair value), limited by what the book offers within the bar.
+source backs the fair value), limited by what the book offers within the bar. A side whose exit
+price is already within one tick of its own price stop is skipped (it would stop out at once and
+re-enter, again and again); the engine also skips a race for CONV_STOP_COOLDOWN_H after a stop.
 Exits, checked every tick. Stops are anchored to the fair value at entry (`Holding.fair_entry`),
 so a position opened 3 points under fair does not need a 6-point move to stop out:
   - price stop (needs no fair value): the tournament's own bid, confirmed by the last trade, is
@@ -56,7 +58,9 @@ def opportunities(race: Race, fv: FairValue, quotes: Mapping[str, Quote], cfg: S
         if p is None or q is None:
             continue
         for side, fair in (("yes", p), ("no", 1 - p)):
-            price = q.entry_price(side)
+            price, x = q.entry_price(side), q.exit_price(side)
+            if x is None or x < fair - cfg.conv_price_stop + TICK - 1e-9:
+                continue
             if price is not None and price > 0 and fair - price > required + 1e-9:
                 out.append(Opportunity(race.key, leg.exchange_id, side, price, fair, required, fair - price,
                                        fv.uncertainty, single))
