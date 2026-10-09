@@ -5,12 +5,20 @@ q is the same trade as selling YES at 1 − q, so NO prices are read off the opp
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 
 def _f(x: Any) -> Optional[float]:
-    return None if x is None else float(x)
+    """A finite float, or None for a missing, unparseable, NaN or infinite value: never a price to trade on."""
+    if x is None:
+        return None
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
 
 
 def flip(p: float) -> float:
