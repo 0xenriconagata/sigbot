@@ -31,6 +31,7 @@ from .live import COLLECT_GRACE_S, LiveExecutor
 
 log = logging.getLogger(__name__)
 EXTERNAL_KEY = "live:external"
+RECHECK_S = 600.0  # before a mismatch: the fills of orders that expired this recently are read again
 PENDING_SYNC_S = 300.0  # an order placed this recently and not yet accounted for holds the cash sync
 
 
@@ -40,6 +41,7 @@ class ReconcileResult:
     notes: List[str] = field(default_factory=list)  # worth a message, nothing to fix
     cash_drift: float = 0.0
     refresh_catalog: bool = False  # a held position vanished or settled: re-read the market list (it pays out)
+    fills: List[Fill] = field(default_factory=list)  # late fills found by reading recent orders' fills again
 
 
 class Reconciler:
@@ -138,6 +140,13 @@ class Reconciler:
                                     f"{qty} {o.side.upper()} on {ex}); booked at its limit {o.limit:.3f}")
         if abs(diff) < 0.5:
             return
+        late = self.executor.recheck(ex, now - RECHECK_S)  # the fills report may have lagged when it was read
+        if late:
+            result.fills += late
+            bot = self.ledger.net_by_exchange()
+            diff = round(actual - (self.external or {}).get(ex, 0.0) - bot.get(ex, 0.0), 6)
+            if abs(diff) < 0.5:
+                return
         if abs(bot.get(ex, 0.0)) < 0.5 and not pending:  # the bot held nothing here: the owner traded by hand
             self.external[ex] = round(self.external.get(ex, 0.0) + diff, 6)  # type: ignore[index]
             result.notes.append(f"Exchange {ex}: you traded {diff:+.0f} by hand; the bot stays out of that race.")

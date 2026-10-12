@@ -69,6 +69,7 @@ class Exchange:
         self.pos[leg.exchange_id] = self.pos.get(leg.exchange_id, 0) + sign * traded
         self.cash -= (1 if leg.action == "buy" else -1) * traded * leg.price
         oid = f"o{len(self.sent)}"
+        self.fills.setdefault(oid, OrderFills(oid, traded, leg.price if traded else None))  # a test may say more
         return OrderResult(oid, leg.exchange_id, resting, traded, traded * leg.price, leg.action, leg.side)
 
     def place_order(self, leg, key, expires_at=None):
@@ -326,3 +327,21 @@ def test_entries_pause_while_the_positions_cannot_be_read(world):
     now[0] += CFG.reconcile_s
     engine.kalshi.q = {k: replace(q, fetched_at=now[0]) for k, q in engine.kalshi.q.items()}
     assert [f.reason for f in engine.tick()] == ["conv-entry"]
+
+
+def test_fills_the_report_showed_late_are_found_before_anything_is_called_a_mismatch(world):
+    engine, x, ledger, now, sent = world
+    x.policy = lambda leg: (100, True)
+    engine.tick()  # Texas D: 100 at placement, the rest rests
+    x.policy = lambda leg: (leg.qty, False)
+    x.pos["d"] += 80  # 80 more filled while it rested
+    x.cash -= 80 * 0.585
+    x.fills["o1"] = OrderFills("o1", 100, 0.585)  # the fills report has not caught up when the order is collected
+    now[0] += 30
+    engine.tick()
+    x.fills["o1"] = OrderFills("o1", 180, 0.585)  # now it has
+    for _ in range(3):
+        now[0] += 30
+        engine.tick()
+    assert not engine.control.paused and engine.store.events_since(0, "error") == []
+    assert ledger.of("conv")[0].qty == 180 and any("S-TX conv-entry: buy 80 YES" in m for m in sent)

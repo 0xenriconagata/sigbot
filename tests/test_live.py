@@ -249,3 +249,14 @@ def test_an_order_is_on_record_before_it_is_sent(live):
     ex.execute([entry()], {})
     assert seen == [[("uncertain", "d")]]  # had the process died here, the reconciliation would still know
     assert ex.store.pending_orders() == [] and ex.busy_exchanges() == set()
+
+
+def test_a_fills_report_behind_the_placement_reply_books_nothing_twice(live):
+    ex, api, ledger, now = live
+    api.policy = lambda leg, n: OrderResult("o1", leg.exchange_id, True, 100, 58.5, leg.action, leg.side, 200)
+    ex.execute([entry()], {})
+    api.fills["o1"] = OrderFills("o1", 60, 0.585)  # the report lags even the placement reply
+    assert ex.collect(now[0] + 100) == []
+    api.fills["o1"] = OrderFills("o1", 180, 0.585)  # caught up: the reconciliation reads it again
+    assert [f.qty for f in ex.recheck("d", 0.0)] == [80] and ledger.of("conv")[0].qty == 180
+    assert ex.recheck("d", 0.0) == []

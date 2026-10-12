@@ -220,14 +220,22 @@ class Store:
                     [(o.key, o.order_id, o.strategy, o.race, o.exchange_id, o.side, o.action, o.qty, o.limit,
                       o.reason, o.placed_at, o.expires_at, o.fair, o.booked_qty, o.booked_notional, o.state)])
 
-    def pending_orders(self) -> List[LiveOrder]:
-        """Orders not yet accounted for (open or uncertain), oldest first."""
+    def _orders(self, where: str, params: Tuple = ()) -> List[LiveOrder]:
         with self._lock:
             rows = self.db.execute("SELECT key, order_id, strategy, race, exchange_id, side, action, qty, limit_px, "
                                    "reason, placed_at, expires_at, fair, booked_qty, booked_notional, state "
-                                   "FROM live_orders WHERE state!='done' ORDER BY placed_at, rowid").fetchall()
+                                   f"FROM live_orders WHERE {where} ORDER BY placed_at, rowid", params).fetchall()
         return [LiveOrder(k, oid, s, r, e, sd, a, int(q), lp, rs, pa, ea, fr, bq, bn, st)
                 for k, oid, s, r, e, sd, a, q, lp, rs, pa, ea, fr, bq, bn, st in rows]
+
+    def pending_orders(self) -> List[LiveOrder]:
+        """Orders not yet accounted for (open or uncertain), oldest first."""
+        return self._orders("state!='done'")
+
+    def recent_orders(self, exchange_id: str, since: float) -> List[LiveOrder]:
+        """Orders on `exchange_id` already accounted for that expired at or after `since`, oldest first."""
+        return self._orders("state='done' AND order_id IS NOT NULL AND exchange_id=? AND expires_at>=?",
+                            (exchange_id, since))
 
     def latest_equity(self, mode: str) -> Optional[Tuple[float, float, float]]:
         with self._lock:

@@ -12,6 +12,8 @@ a way that may still have traded (network, 5xx, unknown status after the client'
 mid-request, leaves it `uncertain`, and its exchange stays busy until the reconciliation reads the position.
 At most MAX_ORDERS_PER_TICK requests go out per cycle (the account allows 30 writes a minute). The engine lists
 exits first, so they go first.
+An order's fills are read from a reporting projection that can lag the engine: before the reconciliation calls a
+difference a mismatch, it asks for the fills of recent orders on that exchange again (`recheck`).
 """
 from __future__ import annotations
 
@@ -26,7 +28,7 @@ from .ledger import Ledger
 from .ledger_types import Fill, Intent, LiveOrder
 from .sig.api import OrderLeg
 from .sig.client import SigError, new_idempotency_key
-from .sig.models import TICK, Book, OrderResult, check_side
+from .sig.models import TICK, Book, OrderFills, OrderResult, check_side
 from .strategies.book import tick_down, tick_up
 
 log = logging.getLogger(__name__)
@@ -187,21 +189,45 @@ class LiveExecutor:
             except SigError as e:
                 log.warning("fills of order %s not read yet: %s", o.order_id, e)
                 continue
-            extra = of.filled - o.booked_qty
-            if extra > 1e-9 and of.avg_price is not None:
-                price = (of.filled * of.avg_price - o.booked_notional) / extra
-                f = Fill(self.clock(), self.mode, o.strategy, o.race, o.exchange_id, o.side, o.action, extra,
-                         round(min(1.0, max(0.0, price)), 6), o.reason, o.order_id, o.fair)
-                try:
-                    self.ledger.apply(f)
-                except ValueError as e:  # e.g. the holding settled meanwhile: the reconciliation sorts it out
-                    self._problem(f"{o.race}: late fill of order {o.order_id} not booked ({e})")
-                else:
-                    fills.append(f)
-            if o.reason == "conv-half" and of.filled >= o.qty - 1e-9:
-                self.ledger.mark_half_taken((o.strategy, o.race, o.exchange_id, o.side))
-            o.booked_qty, o.booked_notional = of.filled, of.filled * (of.avg_price or 0.0)
+            fills += self._book_late(o, of)
             self._done(o)
+        return fills
+
+    def recheck(self, exchange_id: str, since: float) -> List[Fill]:
+        """Read again the fills of the orders on `exchange_id` accounted for since `since` (by expiry), and book
+        what the report has caught up with since. The reconciliation asks before it calls a difference a mismatch."""
+        fills: List[Fill] = []
+        for o in self.store.recent_orders(exchange_id, since):
+            try:
+                of = self.api.order_fills(o.order_id)
+            except SigError as e:
+                log.warning("fills of order %s not read again: %s", o.order_id, e)
+                continue
+            got = self._book_late(o, of)
+            if got:
+                self.store.save_order(o)
+                fills += got
+        return fills
+
+    def _book_late(self, o: LiveOrder, of: OrderFills) -> List[Fill]:
+        """Book what the order's lifetime totals show beyond what is booked for it already. A report behind what
+        is booked (it can lag even the placement reply) changes nothing."""
+        extra = of.filled - o.booked_qty
+        if extra <= 1e-9 or of.avg_price is None:
+            return []
+        fills: List[Fill] = []
+        price = (of.filled * of.avg_price - o.booked_notional) / extra
+        f = Fill(self.clock(), self.mode, o.strategy, o.race, o.exchange_id, o.side, o.action, extra,
+                 round(min(1.0, max(0.0, price)), 6), o.reason, o.order_id, o.fair)
+        try:
+            self.ledger.apply(f)
+        except ValueError as e:  # e.g. the holding settled meanwhile: the reconciliation sorts it out
+            self._problem(f"{o.race}: late fill of order {o.order_id} not booked ({e})")
+        else:
+            fills.append(f)
+        if o.reason == "conv-half" and of.filled >= o.qty - 1e-9:
+            self.ledger.mark_half_taken((o.strategy, o.race, o.exchange_id, o.side))
+        o.booked_qty, o.booked_notional = of.filled, of.filled * of.avg_price
         return fills
 
     def resolve(self, o: LiveOrder, qty: float, now: float) -> Optional[Fill]:

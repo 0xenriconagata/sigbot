@@ -345,9 +345,10 @@ class Engine:
             log.warning("cancel-all failed: %s: %s", type(e).__name__, e)
             self.telegram.alert("cancel-error", f"Pulling resting orders failed (will retry): {type(e).__name__}")
 
-    def _reconcile(self, now: float, force: bool = False) -> None:
+    def _reconcile(self, now: float, force: bool = False) -> List[Fill]:
+        """Returns the late fills it found (fills the report showed late)."""
         if self.reconciler is None or (now < self._next_reconcile and not force):
-            return
+            return []
         self._next_reconcile = now + self.cfg.reconcile_s
         closed = {ex for ex, m in self.catalog.market_of_exchange.items() if m.status.lower() not in ("open", "")}
         try:
@@ -355,7 +356,7 @@ class Engine:
         except (SigError, httpx.HTTPError) as e:  # e.g. 409 while a holding has no valuation: next time
             log.warning("reconciliation failed: %s", e)
             self.telegram.alert("reconcile-error", f"Positions could not be read (will retry): {e}", every=1800)
-            return
+            return []
         self._reconciled_at = now
         for note in r.notes:
             self.telegram.send(note)
@@ -367,6 +368,7 @@ class Engine:
             text = "\n".join(r.mismatches)
             self.store.record_event(now, "error", "reconcile-mismatch", text)
             self.telegram.send(f"Positions did not match the books:\n{text}")
+        return r.fills
 
     def _unchecked(self, now: float) -> bool:
         """Live: the books have not been compared with the exchange since start-up, or not for RECONCILE_STALE_N
@@ -411,7 +413,7 @@ class Engine:
             check(self.quotes, now)
         collect = getattr(self.executor, "collect", None)
         late = collect(now) if collect else []
-        self._reconcile(now)
+        late += self._reconcile(now)
         self._blocked = {self.catalog.by_exchange[ex].race for ex in self._owner_exchanges()
                          if ex in self.catalog.by_exchange}
         self._refresh_refs(now)  # each source when it is due
@@ -498,9 +500,9 @@ class Engine:
             return
         late = start()
         now = self.clock()
+        late += self._reconcile(now, force=True)
         if late:
             self._report(now, late, [], self.equity("mid"))
-        self._reconcile(now, force=True)
 
     def _crash(self, e: Exception) -> None:
         log.exception("unexpected error")
