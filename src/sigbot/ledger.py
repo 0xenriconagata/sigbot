@@ -8,13 +8,35 @@ live dict, so a fill landing mid-iteration cannot raise.
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Dict, List, Mapping, Optional
+from typing import Dict, Iterable, List, Mapping, Optional
 
 from .ledger_types import Fill, Holding, direction
 from .sig.models import Quote
 from .store import Store
 
 WIDE_SPREAD = 0.10  # a book this wide says nothing about value: mark such a holding at cost
+
+
+def value_of(holdings: Iterable[Holding], quotes: Mapping[str, Quote], mark: str = "exit") -> float:
+    """What holdings are worth now: at the best sell price (`mark="exit"`, conservative, for reporting) or at
+    the mid (`mark="mid"`, for the daily loss stop, so the spread alone cannot trip it). A holding with no
+    price, or a book wider than WIDE_SPREAD, counts at cost."""
+    if mark not in ("exit", "mid"):
+        raise ValueError(f"mark must be 'exit' or 'mid', not {mark!r}")
+    total = 0.0
+    for h in holdings:
+        q = quotes.get(h.exchange_id)
+        px = None
+        if q:
+            px = q.exit_price(h.side)
+            entry = q.entry_price(h.side)
+            if mark == "mid":
+                if px is None or entry is None or round(entry - px, 9) > WIDE_SPREAD:
+                    px = None
+                else:
+                    px = (px + entry) / 2
+        total += h.qty * px if px is not None else h.cost
+    return total
 
 
 class Ledger:
@@ -121,22 +143,5 @@ class Ledger:
                    for h in self.snapshot() if h.strategy != "arb")
 
     def value(self, quotes: Mapping[str, Quote], mark: str = "exit") -> float:
-        """What the holdings are worth now: at the best sell price (`mark="exit"`, conservative, for
-        reporting) or at the mid (`mark="mid"`, for the daily loss stop, so the spread alone cannot
-        trip it). A holding with no price, or a book wider than WIDE_SPREAD, counts at cost."""
-        if mark not in ("exit", "mid"):
-            raise ValueError(f"mark must be 'exit' or 'mid', not {mark!r}")
-        total = 0.0
-        for h in self.snapshot():
-            q = quotes.get(h.exchange_id)
-            px = None
-            if q:
-                px = q.exit_price(h.side)
-                entry = q.entry_price(h.side)
-                if mark == "mid":
-                    if px is None or entry is None or round(entry - px, 9) > WIDE_SPREAD:
-                        px = None
-                    else:
-                        px = (px + entry) / 2
-            total += h.qty * px if px is not None else h.cost
-        return total
+        """The bot's holdings at `mark` (see value_of)."""
+        return value_of(self.snapshot(), quotes, mark)

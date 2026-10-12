@@ -11,6 +11,13 @@
 The daily loss stop compares mid-marked equity with the baseline taken at 00:00 UTC, which is
 saved in the store so a restart cannot reset it. The daily summary also records the platform's
 own Smart Score for this account.
+
+Live trading adds: at start-up, every resting order is cancelled and what the last run's orders filled
+is booked; each cycle, late fills of expired orders are booked and races with an order still resting are
+left alone; every RECONCILE_S the exchange's positions and balance are compared with the books (a
+mismatch pauses entries); races where the owner holds a position by hand get no new entries; a basket
+whose legs filled unevenly is repaired. Crashes, cycle failures, mismatches and unhedged baskets are
+recorded as events: the stage gates read them.
 """
 from __future__ import annotations
 
@@ -20,15 +27,15 @@ import math
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Callable, Dict, List, Mapping, Optional, Sequence
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set
 
 import httpx
 
 from .catalog import Catalog
 from .config import Settings
 from .fair import FairValue, fair_value
-from .ledger import Ledger
-from .ledger_types import Fill, Intent
+from .ledger import Ledger, value_of
+from .ledger_types import Fill, Holding, Intent
 from .notify import Control, Telegram
 from .refs.mapping import MapRow
 from .risk import RiskManager, RiskState
@@ -51,8 +58,9 @@ def utc_day(ts: float) -> str:
 class Engine:
     def __init__(self, cfg: Settings, api, catalog: Catalog, mapping: Mapping[str, Sequence[MapRow]], kalshi, poly,
                  store: Store, ledger: Ledger, executor, telegram: Telegram, control: Control,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time, reconciler=None):
         self.cfg, self.api = cfg, api
+        self.reconciler = reconciler  # live only
         self.all_mapping = {race: list(rows) for race, rows in mapping.items()}
         self.kalshi, self.poly = kalshi, poly
         self.store, self.ledger, self.executor = store, ledger, executor
@@ -76,6 +84,11 @@ class Engine:
         self.day_start_equity: Optional[float] = float(saved) if saved else None
         self.last_tick: Optional[float] = None
         self.loss_stopped = False  # as of the last cycle, for /status
+        self._next_reconcile = -math.inf
+        self._uneven_since: Dict[str, float] = {}  # basket race → when its legs were first seen uneven
+        self._unhedged_reported: Set[str] = set()
+        self._stop_watch: Dict[tuple, float] = {}  # conv holding → since when its exit price is under the stop
+        self._blocked: Set[str] = set()  # races where the owner holds a position: no new entries
 
     def _use_catalog(self, catalog: Catalog) -> None:
         self.catalog = catalog
@@ -194,20 +207,36 @@ class Engine:
 
     # ---- intents ----
 
+    def _below_stop_since(self, h: Holding, q: Optional[Quote], now: float) -> Optional[float]:
+        x = q.exit_price(h.side) if q else None
+        if x is None or x >= conv.price_stop_level(h, self.cfg):
+            self._stop_watch.pop(h.key, None)
+            return None
+        return self._stop_watch.setdefault(h.key, now)
+
     def _exits(self, now: float, claimed: set) -> List[Intent]:
+        """`claimed` comes in holding the races with an order still resting: nothing more is sent there."""
         out: List[Intent] = []
-        for h in self.ledger.of("conv"):
+        convs = self.ledger.of("conv")
+        for key in [k for k in self._stop_watch if k not in {h.key for h in convs}]:
+            del self._stop_watch[key]
+        for h in convs:
+            if h.race in claimed:
+                continue
             fv = self.fair.get(h.race)
             leg = self.catalog.by_exchange.get(h.exchange_id)
             p = fv.probs.get(leg.party) if fv and leg else None
             fair_side = None if p is None else (p if h.side == "yes" else 1 - p)
             unc = fv.uncertainty if fv else 0.0
-            i = conv.exit_intent(h, fair_side, unc, self.quotes.get(h.exchange_id), self.cfg, now)
+            q = self.quotes.get(h.exchange_id)
+            i = conv.exit_intent(h, fair_side, unc, q, self.cfg, now, self._below_stop_since(h, q, now))
             if i and self._book(h.exchange_id, force=True):
                 out.append(i)
         cap = self.cfg.deploy_cap * self.cfg.arb_cap_frac
         capital_bound = self.ledger.cost(strategy="arb") >= self.cfg.arb_capital_bound_frac * cap
         for race_key in sorted({h.race for h in self.ledger.of("arb")}):
+            if race_key in claimed:
+                continue
             race = self.catalog.races.get(race_key)
             held = arb.held_sets(race, self.ledger.of("arb", race_key)) if race else None
             if not held:
@@ -223,11 +252,39 @@ class Engine:
                     out += intents
         return out
 
+    def _repairs(self, now: float, claimed: set) -> List[Intent]:
+        """Live baskets whose legs filled unevenly: completed within ARB_REPAIR_S if that stays near break-even,
+        otherwise the excess is sold (and reported: an unhedged basket counts against the stage gates)."""
+        out: List[Intent] = []
+        for race_key in sorted({h.race for h in self.ledger.of("arb")}):
+            race = self.catalog.races.get(race_key)
+            holdings = self.ledger.of("arb", race_key)
+            if race is None or not arb.uneven(race, holdings):
+                self._uneven_since.pop(race_key, None)
+                self._unhedged_reported.discard(race_key)
+                continue
+            if race_key in claimed:  # an order there is still resting: judge the legs once it is accounted for
+                continue
+            give_up = now - self._uneven_since.setdefault(race_key, now) >= self.cfg.arb_repair_s
+            if give_up and race_key not in self._unhedged_reported:
+                self._unhedged_reported.add(race_key)
+                legs = ", ".join(f"{h.exchange_id} x{h.qty:.0f}" for h in holdings)
+                text = f"{race_key}: basket legs still uneven after {self.cfg.arb_repair_s:.0f} s ({legs}): " \
+                       "selling the excess."
+                self.store.record_event(now, "error", "unhedged-basket", text)
+                self.telegram.send(text)
+            books = self._books_for([l.exchange_id for l in race.legs], force=True)
+            intents = arb.repair_intents(race, holdings, books, self.cfg, give_up) if books else []
+            claimed.add(race_key)
+            out += intents
+        return out
+
     def _arb_entries(self, claimed: set) -> List[Intent]:
         out: List[Intent] = []
         candidates = []
         for race in self.catalog.races.values():
-            if race.key not in claimed and self.ledger.owner(race.key) in (None, "arb"):
+            if (race.key not in claimed and race.key not in self._blocked
+                    and self.ledger.owner(race.key) in (None, "arb")):
                 edge = arb.screen_entry(race, self.quotes, self.cfg)
                 if edge is not None:
                     candidates.append((edge, race))
@@ -246,7 +303,8 @@ class Engine:
         stopped = self.store.stopped_races(self.ledger.mode, now - cooldown) if cooldown > 0 else set()
         best = []
         for race_key, fv in self.fair.items():
-            if race_key in claimed or race_key in stopped or self.ledger.owner(race_key) is not None:
+            if (race_key in claimed or race_key in stopped or race_key in self._blocked
+                    or self.ledger.owner(race_key) is not None):
                 continue
             opps = conv.opportunities(self.catalog.races[race_key], fv, self.quotes, self.cfg)
             if opps:
@@ -263,13 +321,61 @@ class Engine:
 
     # ---- the cycle ----
 
+    def _owner_exchanges(self) -> Set[str]:
+        return self.reconciler.blocked_exchanges() if self.reconciler else set()
+
     def equity(self, mark: str = "exit") -> float:
-        return self.ledger.cash + self.ledger.value(self.quotes, mark)
+        """Cash plus the bot's holdings, plus (live) the owner's own positions: the cash paid for them too."""
+        owner = self.reconciler.external_holdings() if self.reconciler else []
+        return self.ledger.cash + self.ledger.value(self.quotes, mark) + value_of(owner, self.quotes, mark)
+
+    def _take_cancel(self) -> None:
+        """/stop pulls resting orders. A cancel that fails keeps the request, so the next cycle tries again."""
+        if not self.control.take_cancel():
+            return
+        cancel = getattr(self.executor, "cancel_all", None)
+        if cancel is None:
+            return
+        try:
+            cancel()
+        except Exception as e:
+            self.control.request_cancel()
+            log.warning("cancel-all failed: %s: %s", type(e).__name__, e)
+            self.telegram.alert("cancel-error", f"Pulling resting orders failed (will retry): {type(e).__name__}")
+
+    def _reconcile(self, now: float, force: bool = False) -> None:
+        if self.reconciler is None or (now < self._next_reconcile and not force):
+            return
+        self._next_reconcile = now + self.cfg.reconcile_s
+        closed = {ex for ex, m in self.catalog.market_of_exchange.items() if m.status.lower() not in ("open", "")}
+        try:
+            r = self.reconciler.run(now, closed)
+        except (SigError, httpx.HTTPError) as e:  # e.g. 409 while a holding has no valuation: next time
+            log.warning("reconciliation failed: %s", e)
+            self.telegram.alert("reconcile-error", f"Positions could not be read (will retry): {e}", every=1800)
+            return
+        for note in r.notes:
+            self.telegram.send(note)
+        if r.refresh_catalog:  # a held position vanished: if its market settled, the refresh pays it out
+            self._refresh_catalog(now)
+            self._next_catalog = now + self.cfg.catalog_refresh_s
+        if r.mismatches:
+            self.control.paused = True
+            text = "\n".join(r.mismatches)
+            self.store.record_event(now, "error", "reconcile-mismatch", text)
+            self.telegram.send(f"Positions did not match the books:\n{text}")
+
+    def _problems(self, now: float) -> None:
+        problems = getattr(self.executor, "problems", None)
+        if problems:
+            text = "\n".join(problems)
+            problems.clear()
+            self.store.record_event(now, "warning", "order-problem", text)
+            self.telegram.alert("order-problem", f"Order problems:\n{text}", every=300)  # each is in the log
 
     def tick(self) -> List[Fill]:
         now = self.clock()
-        if self.control.take_cancel():
-            getattr(self.executor, "cancel_all", lambda: None)()
+        self._take_cancel()
         if self._next_catalog is None:
             self._next_catalog = now + self.cfg.catalog_refresh_s
         elif now >= self._next_catalog:
@@ -279,17 +385,24 @@ class Engine:
             self.telegram.alert("catalog-empty", "The market list has no open races: nothing new can be bought. "
                                                  "Tournament over, or an API change? Run `sigbot check`.",
                                 every=6 * 3600)
-        held = {h.exchange_id for h in self.ledger.snapshot()}  # quoted even if their market left the list
+        # held markets are quoted even if they left the list; the owner's too (they count in equity)
+        held = {h.exchange_id for h in self.ledger.snapshot()} | self._owner_exchanges()
         self.quotes = self.api.quotes(sorted(set(self.catalog.exchange_ids()) | held))
         self.store.record_sig_quotes(now, self.quotes.values())
         check = getattr(self.executor, "check_fills", None)
         if check:
             check(self.quotes, now)
+        collect = getattr(self.executor, "collect", None)
+        late = collect(now) if collect else []
+        self._reconcile(now)
+        self._blocked = {self.catalog.by_exchange[ex].race for ex in self._owner_exchanges()
+                         if ex in self.catalog.by_exchange}
         self._refresh_refs(now)  # each source when it is due
         self.fair = self._fair_values(now)
         self.books, self._book_budget = {}, self.cfg.max_books_per_tick
-        claimed: set = set()
-        intents = self._exits(now, claimed) + self._arb_entries(claimed) + self._conv_entries(claimed, now)
+        claimed: set = set(getattr(self.executor, "busy_races", set)())
+        intents = (self._exits(now, claimed) + self._repairs(now, claimed) + self._arb_entries(claimed)
+                   + self._conv_entries(claimed, now))
         risk_equity = self.equity("mid")
         self._roll_day(now, risk_equity)
         state = RiskState(self.ledger.cash, risk_equity, self.day_start_equity or risk_equity,
@@ -297,9 +410,10 @@ class Engine:
         self.loss_stopped = self.risk.loss_stopped(state)
         approved, notes = self.risk.approve(intents, state)
         fills = self.executor.execute(approved, self.books)
-        self._report(now, fills, notes, risk_equity)
+        self._problems(now)
+        self._report(now, late + fills, notes, risk_equity)
         self.last_tick = now
-        return fills
+        return late + fills
 
     def _roll_day(self, now: float, equity: float) -> None:
         day = utc_day(now)
@@ -351,13 +465,37 @@ class Engine:
         age = "never" if self.last_tick is None else f"{self.clock() - self.last_tick:.0f}s ago"
         flags = " | STOPPED" if self.control.stopped else " | PAUSED" if self.control.paused else ""
         flags += (" | KILL" if self.cfg.kill_file.exists() else "") + (" | LOSS-STOPPED" if self.loss_stopped else "")
+        if self.reconciler is not None:
+            flags += f" | resting orders {len(getattr(self.executor, 'orders', {}))}"
+            flags += f" | your positions {len(self._owner_exchanges())}"
         return (f"{self.executor.mode.upper()} stage={self.cfg.stage}{flags}\n"
                 f"equity {self.equity():,.0f} | cash {self.ledger.cash:,.0f} | at work {self.ledger.cost():,.0f}\n"
                 f"net direction {self.ledger.net_direction(self.catalog.party_of_exchange()):+,.0f} | "
                 f"positions {len(self.ledger.snapshot())} | fair values {len(self.fair)}/{len(self.mapping)} races\n"
                 f"last cycle {age}")
 
+    def _start_live(self) -> None:
+        """Live start-up: pull every resting order, book what the last run's orders filled, read the positions."""
+        start = getattr(self.executor, "start", None)
+        if start is None:
+            return
+        late = start()
+        now = self.clock()
+        if late:
+            self._report(now, late, [], self.equity("mid"))
+        self._reconcile(now, force=True)
+
+    def _crash(self, e: Exception) -> None:
+        log.exception("unexpected error")
+        self.store.record_event(self.clock(), "error", "crash", f"{type(e).__name__}: {e}")
+        self.telegram.send(f"sigbot crashed: {type(e).__name__}: {e}. systemd will restart it.")
+
     def run(self, stop: threading.Event, sleep: Callable[[float], None] = time.sleep) -> None:
+        try:
+            self._start_live()
+        except Exception as e:  # never die silently: report, then let systemd restart us
+            self._crash(e)
+            raise
         self.telegram.send(f"sigbot started\n{self.status_text()}")
         while not stop.is_set():
             started = time.monotonic()
@@ -365,10 +503,10 @@ class Engine:
                 self.tick()
             except (SigError, httpx.HTTPError) as e:
                 log.warning("cycle failed: %s", e)
+                self.store.record_event(self.clock(), "warning", "cycle-error", str(e))
                 self.telegram.alert("cycle-error", f"Cycle failed (will retry): {e}")
-            except Exception as e:  # never die silently: report, then let systemd restart us
-                log.exception("unexpected error")
-                self.telegram.send(f"sigbot crashed: {type(e).__name__}: {e}. systemd will restart it.")
+            except Exception as e:
+                self._crash(e)
                 raise
             sleep(max(0.0, self.cfg.sig_poll_s - (time.monotonic() - started)))
         self.telegram.send("sigbot stopped")

@@ -8,8 +8,9 @@ price is already within one tick of its own price stop is skipped (it would stop
 re-enter, again and again); the engine also skips a race for CONV_STOP_COOLDOWN_H after a stop.
 Exits, checked every tick. Stops are anchored to the fair value at entry (`Holding.fair_entry`),
 so a position opened 3 points under fair does not need a 6-point move to stop out:
-  - price stop (needs no fair value): the tournament's own bid, confirmed by the last trade, is
-    CONV_PRICE_STOP below the anchor → sell everything;
+  - price stop (needs no fair value): the tournament's own bid is CONV_PRICE_STOP below the anchor,
+    confirmed by the last trade, or (the last trade carries no time and may be old news) by the bid staying
+    there CONV_STOP_CONFIRM_S → sell everything;
   - fair stop: the fair value fell CONV_STOP below the anchor → sell everything;
   - take profit: sell everything once the bid is within CONV_EXIT_BAND of fair, at a profit;
   - time stop: after CONV_MAX_HOLD_H, sell everything once the bid is within the uncertainty of fair,
@@ -87,13 +88,20 @@ def entry_intent(opp: Opportunity, book: Book, cfg: Settings) -> Optional[Intent
     return Intent("conv", opp.race, opp.exchange_id, opp.side, "buy", qty, limit, "conv-entry", fair=opp.fair)
 
 
+def price_stop_level(h: Holding, cfg: Settings) -> float:
+    """The exit price under which the price stop fires: CONV_PRICE_STOP below the fair value at entry."""
+    anchor = h.fair_entry if h.fair_entry is not None else h.avg
+    return anchor - cfg.conv_price_stop
+
+
 def _sell(h: Holding, qty: int, limit: float, reason: str) -> Intent:
     return Intent("conv", h.race, h.exchange_id, h.side, "sell", qty, max(TICK, limit), reason)
 
 
 def exit_intent(h: Holding, fair: Optional[float], unc: float, quote: Optional[Quote], cfg: Settings,
-                now: Optional[float] = None) -> Optional[Intent]:
-    """`fair` is the fair value of the held side (None when no fresh one exists)."""
+                now: Optional[float] = None, below_since: Optional[float] = None) -> Optional[Intent]:
+    """`fair` is the fair value of the held side (None when no fresh one exists). `below_since`: when the exit
+    price went under the price stop, if it has stayed there since (the engine keeps track)."""
     if quote is None:
         return None
     x = quote.exit_price(h.side)
@@ -102,8 +110,9 @@ def exit_intent(h: Holding, fair: Optional[float], unc: float, quote: Optional[Q
     entry, qty = h.avg, int(h.qty)
     anchor = h.fair_entry if h.fair_entry is not None else entry
     last = quote.last if h.side == "yes" or quote.last is None else flip(quote.last)
-    stop_level = anchor - cfg.conv_price_stop
-    if x < stop_level and (last is None or last < stop_level):  # the bid alone could be a thin book
+    stop_level = price_stop_level(h, cfg)
+    held_there = below_since is not None and now is not None and now - below_since >= cfg.conv_stop_confirm_s
+    if x < stop_level and (last is None or last < stop_level or held_there):  # one thin bid alone is not enough
         return _sell(h, qty, tick_down(x - 0.01), "conv-stop")
     if fair is None:
         return None

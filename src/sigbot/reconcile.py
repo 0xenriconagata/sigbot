@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set
 
 from .ledger import Ledger
-from .ledger_types import Fill
+from .ledger_types import Fill, Holding
 from .live import COLLECT_GRACE_S, LiveExecutor
 
 log = logging.getLogger(__name__)
@@ -47,10 +47,16 @@ class Reconciler:
         self.external: Optional[Dict[str, float]] = None if saved is None else json.loads(saved)
         self._vanished: Set[str] = set()  # exchanges whose position vanished once already (settled?)
         self._seen: Dict[str, float] = {}  # exchange → the difference found last time
+        self._avg: Dict[str, float] = {}  # exchange → average cost, from the last positions read
 
     def blocked_exchanges(self) -> Set[str]:
         """Exchanges where the owner holds a position: the engine keeps out of their races."""
         return {ex for ex, q in (self.external or {}).items() if abs(q) >= 0.5}
+
+    def external_holdings(self) -> List[Holding]:
+        """The owner's positions, to value the whole account (cash includes what they cost)."""
+        return [Holding("owner", "", ex, "yes" if q > 0 else "no", abs(q), abs(q) * self._avg.get(ex, 0.0))
+                for ex, q in (self.external or {}).items() if abs(q) >= 0.5]
 
     def run(self, now: float, closed: Set[str] = frozenset()) -> ReconcileResult:
         """`closed`: exchanges whose market is no longer open in the bot's market list. Raises SigError when the
@@ -59,6 +65,7 @@ class Reconciler:
         actual = {p.exchange_id: p.quantity for p in positions if not p.settled}
         skip = {p.exchange_id for p in positions if p.settled} | set(closed)
         avg_cost = {p.exchange_id: p.avg_cost for p in positions}
+        self._avg = {ex: a for ex, a in avg_cost.items() if 0 < a < 1}
         bot = self.ledger.net_by_exchange()
         result = ReconcileResult()
         if self.external is None:  # the live ledger's first look: whatever the bot does not hold is the owner's
