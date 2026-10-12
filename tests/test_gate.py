@@ -7,6 +7,7 @@ from sigbot import cli, gate
 from sigbot.config import ConfigError, load_settings
 from sigbot.ledger import Ledger
 from sigbot.ledger_types import Fill
+from sigbot.sig.models import Quote
 from sigbot.store import Store
 
 DAY = 86_400.0
@@ -28,10 +29,13 @@ def practise(store, days, profit=True):
                    "conv-exit"))
 
 
-def live(store, stage, began, days, start_equity, end_equity):
+def live(store, stage, began, pnl=0.0):
+    """`stage` entered at `began`, and one live round trip that made `pnl`."""
     store.set_kv(f"stage:entered:{stage}", repr(began))
-    store.record_equity(began + 300, "live", start_equity, 0.0)
-    store.record_equity(began + days * DAY, "live", end_equity, 0.0)
+    if pnl:
+        led = Ledger(store, "live", 99_500.0)
+        led.apply(Fill(began + 60, "live", "conv", "S-TX", "d", "yes", "buy", 1000, 0.50, "conv-entry"))
+        led.apply(Fill(began + 120, "live", "conv", "S-TX", "d", "yes", "sell", 1000, 0.50 + pnl / 1000, "conv-exit"))
 
 
 def test_live10_opens_after_two_days_of_profitable_clean_practice(tmp_path):
@@ -59,7 +63,7 @@ def test_live10_stays_closed_after_a_practice_loss_or_an_error(tmp_path):
 def test_live40_needs_three_clean_profitable_live10_days_and_the_gap_study(tmp_path):
     c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
     assert "live10 has never run" in gate.check("live40", store, c, T0).text()
-    live(store, "live10", T0, 3.2, 99_500.0, 99_800.0)
+    live(store, "live10", T0, pnl=300.0)
     now = T0 + 3.2 * DAY
     assert not gate.check("live40", store, c, now).ok  # no closed gap episodes: the study says nothing yet
     assert not gate.check("live40", store, c, now, lambda: 0.3).ok
@@ -71,13 +75,13 @@ def test_live40_needs_three_clean_profitable_live10_days_and_the_gap_study(tmp_p
 
 def test_live40_stays_closed_while_live_pnl_is_negative(tmp_path):
     c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
-    live(store, "live10", T0, 4, 99_500.0, 99_400.0)
+    live(store, "live10", T0, pnl=-100.0)
     assert not gate.check("live40", store, c, T0 + 4 * DAY, lambda: 0.9).ok
 
 
 def test_live80_waits_for_election_week(tmp_path):
     c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
-    live(store, "live40", T0 + 6 * DAY, 3.5, 99_800.0, 100_900.0)
+    live(store, "live40", T0 + 6 * DAY, pnl=1_100.0)
     assert not gate.check("live80", store, c, T0 + 9.5 * DAY).ok  # Oct 21: not yet
     assert gate.check("live80", store, c, datetime(2026, 11, 1, 1, tzinfo=timezone.utc).timestamp()).ok
 
@@ -130,3 +134,33 @@ def test_report_adds_live_results(tmp_path, capsys):
 def test_live80_from_must_be_a_date():
     with pytest.raises(ConfigError):
         load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "LIVE80_FROM": "election week"})
+
+
+def test_an_error_older_than_the_last_three_days_no_longer_closes_the_gate(tmp_path):
+    c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
+    live(store, "live10", T0)
+    store.record_event(T0 + 0.5 * DAY, "error", "reconcile-mismatch", "S-TX")
+    assert not gate.check("live40", store, c, T0 + 3.2 * DAY, lambda: 0.65).ok
+    assert gate.check("live40", store, c, T0 + 3.6 * DAY, lambda: 0.65).ok  # three clean days since
+
+
+def test_live_pnl_counts_a_held_basket_at_its_locked_profit_not_at_the_bid(tmp_path):
+    c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
+    live(store, "live10", T0)
+    store.record_equity(T0 + 300, "live", 99_500.0, 0.0)
+    store.record_equity(T0 + 3 * DAY, "live", 99_400.0, 0.0)  # equity marks the basket at the bid (and the owner's)
+    led = Ledger(store, "live", 99_500.0)
+    for ex, px in (("od", 0.47), ("or", 0.50)):
+        led.apply(Fill(T0 + 60, "live", "arb", "S-OH", ex, "no", "buy", 100, px, "arb-entry"))
+    g = gate.check("live40", store, c, T0 + 3.2 * DAY, lambda: 0.65)
+    assert g.ok and "live P&L +3" in g.text()  # 100 sets pay 100 and cost 97
+
+
+def test_an_open_fair_value_position_counts_at_its_last_recorded_bid(tmp_path):
+    c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
+    live(store, "live10", T0)
+    Ledger(store, "live", 99_500.0).apply(Fill(T0 + 60, "live", "conv", "S-TX", "d", "yes", "buy", 1000, 0.58,
+                                               "conv-entry"))
+    store.record_sig_quotes(T0 + 3 * DAY, [Quote("d", "m", 0.50, 0.52, None)])
+    g = gate.check("live40", store, c, T0 + 3.2 * DAY, lambda: 0.65)
+    assert not g.ok and "live P&L -80" in g.text()

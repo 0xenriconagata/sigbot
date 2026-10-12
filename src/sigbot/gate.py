@@ -1,11 +1,13 @@
 """Stage gates (spec §4): when the bot may put more to work.
 
-  live10  at least 2 days of practice, uncontested simulated P&L above 0, and no error events while practising;
-  live40  at least 3 days in live10 with no error events (crashes, position mismatches, unhedged baskets), live
-          P&L >= 0 since live10 began, and the gap study showing the tournament's price doing at least half of
-          the closing (what pays a fair-value trade);
-  live80  at least 3 days in live40 with no error events, P&L >= 0 since live40 began, and not before
+  live10  at least 2 days of practice, uncontested simulated P&L above 0, and no error events in the last 2 days;
+  live40  at least 3 days in live10, no error events (crashes, position mismatches, unhedged baskets) in the last
+          3 days, the bot's live P&L >= 0, and the gap study showing the tournament's price doing at least half
+          of the closing (what pays a fair-value trade);
+  live80  at least 3 days in live40, no error events in the last 3 days, live P&L >= 0, and not before
           LIVE80_FROM (election week).
+Live P&L is the bot's own (report.live_pnl): realized, locked basket profit, open positions at their last bid; not
+the owner's positions, and not baskets marked down by the spread.
 A gate is checked once, the first time `sigbot run` starts in that stage; after that a restart (a crash, a
 reboot, an update) does not ask again. FORCE_STAGE=1 starts a stage whose gate is closed: the owner's call.
 """
@@ -16,7 +18,7 @@ from datetime import date, datetime, timezone
 from typing import Callable, List, Optional, Tuple
 
 from .config import Settings
-from .report import practice_results
+from .report import live_pnl, practice_results
 from .store import Store
 
 DAY = 86_400.0
@@ -70,7 +72,7 @@ def check(stage: str, store: Store, cfg: Settings, now: float,
         pnl = practice_results(store, cfg).uncontested_pnl
         g.checks += [(days >= 2, f"{days:.1f} days of practice (need 2)"),
                      (pnl > 0, f"uncontested simulated P&L {pnl:+,.0f} (need above 0)"),
-                     _clean(store, start, "while practising")]
+                     _clean(store, max(start, now - 2 * DAY), "in the last 2 days of practice")]
         return g
     prev = PREVIOUS[stage]
     since = entered(store, prev)
@@ -79,12 +81,10 @@ def check(stage: str, store: Store, cfg: Settings, now: float,
         return g
     days = (now - since) / DAY
     g.checks.append((days >= 3, f"{days:.1f} days in {prev} (need 3)"))
-    g.checks.append(_clean(store, since, f"since {prev} began"))
-    start, last = store.equity_since("live", since), store.latest_equity("live")
-    pnl = last[2] - start[2] if start and last else None
-    g.checks.append((pnl is not None and pnl >= 0,
-                     "live P&L " + ("unknown (no equity recorded yet)" if pnl is None else f"{pnl:+,.0f}")
-                     + f" since {prev} began (need >= 0)"))
+    g.checks.append(_clean(store, max(since, now - 3 * DAY), "in the last 3 days"))
+    pnl = live_pnl(store)
+    g.checks.append((pnl >= 0, f"live P&L {pnl:+,.0f} (realized, locked basket profit, open positions at their last "
+                               "bid; need >= 0)"))
     if stage == "live40":
         share = tournament_share()
         g.checks.append((share is not None and share >= TOURNAMENT_SHARE,

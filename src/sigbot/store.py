@@ -178,6 +178,13 @@ class Store:
                                    (mode, since)).fetchall()
         return {r[0] for r in rows}
 
+    def latest_sig_quote(self, exchange_id: str) -> Optional[Tuple[Optional[float], Optional[float], Optional[float]]]:
+        """(bid, ask, last) last recorded for `exchange_id`."""
+        with self._lock:
+            row = self.db.execute("SELECT bid, ask, last FROM sig_quotes WHERE exchange_id=? ORDER BY ts DESC LIMIT 1",
+                                  (exchange_id,)).fetchone()
+        return None if row is None else (row[0], row[1], row[2])
+
     def last_fill_ts(self, mode: str, strategy: str, race: str) -> Optional[float]:
         with self._lock:
             row = self.db.execute("SELECT MAX(ts) FROM fills WHERE mode=? AND strategy=? AND race=?",

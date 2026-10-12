@@ -2,7 +2,8 @@
 
 Practice: only uncontested profit counts towards going live (spec §4). A realized sale is contested when it, or
 any buy since its holding was last opened, was checked contested; a held basket is contested when any of its
-legs' buys since then was. Live: realized profit per strategy and the equity since live trading began.
+legs' buys since then was. Live: realized profit per strategy and the equity since live trading began; for the
+gates, the bot's own P&L (`live_pnl`).
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from typing import Dict, List, Optional
 from .config import Settings
 from .ledger import Ledger
 from .ledger_types import Holding
+from .sig.models import Quote
 from .store import Store
 
 
@@ -84,6 +86,25 @@ class LiveResults:
     @property
     def active(self) -> bool:
         return self.started is not None or bool(self.counts) or bool(self.holdings)
+
+
+def live_pnl(store: Store) -> float:
+    """The bot's own live P&L: realized, plus the profit locked in the baskets it holds, plus open fair-value
+    positions at their last recorded exit price (at cost when none). The owner's positions are not in it, and a
+    basket held to settlement is not marked down by the spread it would pay if sold now."""
+    replay = Ledger(Store(":memory:"), "live", 0.0)
+    total = sum(replay.apply(f) for f in store.fills("live"))
+    baskets: Dict[str, List[Holding]] = defaultdict(list)
+    for h in replay.snapshot():
+        if h.strategy == "arb":
+            baskets[h.race].append(h)
+            continue
+        row = store.latest_sig_quote(h.exchange_id)
+        px = Quote(h.exchange_id, "", *row).exit_price(h.side) if row else None
+        total += h.qty * px - h.cost if px is not None else 0.0
+    for legs in baskets.values():
+        total += min(h.qty for h in legs) * (len(legs) - 1) - sum(h.cost for h in legs)  # NO on every leg: k-1
+    return total
 
 
 def live_results(store: Store) -> LiveResults:
