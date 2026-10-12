@@ -77,6 +77,31 @@ class Ledger:
             self.holdings[h.key] = h
         self.cash = cash
 
+    def sync_cash(self, amount: float) -> float:
+        """Live trading: the exchange's balance is the truth (settlement payouts, fees, anything missed). Returns the
+        drift corrected."""
+        drift = amount - self.cash
+        self.store.set_cash(self.mode, amount)
+        self.cash = amount
+        return drift
+
+    def mark_half_taken(self, key: tuple) -> None:
+        """A live half-exit can fill in pieces (at placement, then while resting): the executor marks the half
+        taken once the whole order has filled."""
+        h = self.holdings.get(key)
+        if h is None or h.half_taken:
+            return
+        h = replace(h, half_taken=True)
+        self.store.save_holding(self.mode, h)
+        self.holdings[key] = h
+
+    def net_by_exchange(self) -> Dict[str, float]:
+        """Shares per exchange as the exchange counts them: YES positive, NO negative."""
+        out: Dict[str, float] = {}
+        for h in self.snapshot():
+            out[h.exchange_id] = out.get(h.exchange_id, 0.0) + (h.qty if h.side == "yes" else -h.qty)
+        return out
+
     def snapshot(self) -> List[Holding]:
         return list(self.holdings.values())  # one atomic copy of the dict view
 

@@ -2,6 +2,7 @@
 
 Only messages from TELEGRAM_CHAT_ID are obeyed. Without a token the bot just logs.
 Commands: /status  /pause (no new entries; exits go on)  /resume  /stop (pause + pull resting orders)
+/pause and /stop are saved in the store, so a restart (a crash, a reboot, an update) keeps them until /resume.
 """
 from __future__ import annotations
 
@@ -17,13 +18,37 @@ API = "https://api.telegram.org"
 
 
 class Control:
-    """Flags set from Telegram (another thread) and read by the engine."""
+    """Flags set from Telegram (another thread) and read by the engine. With a store, `paused` and `stopped`
+    survive a restart; a cancel request is for the running process only (live start-up cancels everything anyway)."""
 
-    def __init__(self) -> None:
-        self.paused = False
-        self.stopped = False
+    def __init__(self, store=None) -> None:
+        self._store = store
+        self._paused = store is not None and store.get_kv("control:paused") == "1"
+        self._stopped = store is not None and store.get_kv("control:stopped") == "1"
         self._cancel_requested = False
         self._lock = threading.Lock()
+
+    def _save(self, name: str, value: bool) -> None:
+        if self._store is not None:
+            self._store.set_kv(f"control:{name}", "1" if value else "0")
+
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
+    @paused.setter
+    def paused(self, value: bool) -> None:
+        self._paused = bool(value)
+        self._save("paused", self._paused)
+
+    @property
+    def stopped(self) -> bool:
+        return self._stopped
+
+    @stopped.setter
+    def stopped(self, value: bool) -> None:
+        self._stopped = bool(value)
+        self._save("stopped", self._stopped)
 
     def request_cancel(self) -> None:
         with self._lock:
