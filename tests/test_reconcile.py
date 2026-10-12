@@ -185,3 +185,39 @@ def test_a_vanished_position_is_first_taken_for_a_settled_market(world):
     rec.run(280.0)
     r = rec.run(340.0)  # the market list did not settle it: now it is a mismatch
     assert r.mismatches and ledger.holdings == {}
+
+
+def test_cash_is_not_synced_while_an_order_is_still_to_account_for(world):
+    rec, api, ledger, ex = world
+    rec.run(100.0)
+    api.policy = lambda leg: OrderResult("o1", leg.exchange_id, True, 100, 58.0, leg.action, leg.side, 200)
+    ex.execute([Intent("conv", "S-TX", "d", "yes", "buy", 300, 0.585, "conv-entry")], {})
+    cash = ledger.cash
+    api.cash = cash - 80 * 0.585  # 80 more filled while it rests: the balance shows them before the books do
+    rec.run(1_005.0)
+    assert ledger.cash == cash  # collect() books those 80 shortly: syncing now would count them twice
+    ex.drop(next(iter(ex.orders.values())))
+    rec.run(1_065.0)
+    assert ledger.cash == api.cash
+
+
+def test_a_settled_bot_position_asks_for_the_market_list_and_holds_the_cash_sync(world):
+    rec, api, ledger, _ = world
+    rec.run(100.0)
+    hold(ledger, 300)
+    api.pos = {"d": 300}
+    api.settled = {"d"}
+    api.cash += 300.0  # the payout is in the balance; the books still hold the shares
+    cash = ledger.cash
+    r = rec.run(160.0)
+    assert r.refresh_catalog and ledger.cash == cash  # the market list books the payout, once
+    assert not rec.run(220.0).refresh_catalog and ledger.cash == cash  # asked once; the regular refresh follows
+
+
+def test_an_uncertain_order_on_a_market_that_closed_is_dropped(world):
+    rec, api, ledger, ex = world
+    rec.run(100.0)
+    api.error = SigError(502, "ORDER_STATUS_UNKNOWN", "?")
+    ex.execute([Intent("conv", "S-TX", "d", "yes", "buy", 300, 0.585, "conv-entry")], {})
+    rec.run(1_030.0, closed={"d"})
+    assert ex.uncertain() == [] and ex.busy_races() == set()  # its race is not blocked for good

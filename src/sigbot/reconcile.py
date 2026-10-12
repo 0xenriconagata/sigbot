@@ -14,7 +14,9 @@ be seen twice in a row, unchanged, before anything is done about it:
   - any other difference is a real mismatch: the bot's books are set to what the exchange holds (a position on
     the opposite side goes to the owner's), new entries pause, and the owner is asked to look and /resume.
 The first reconciliation of a live ledger takes every position the bot does not hold as the owner's.
-Cash is then set to the exchange's balance.
+Cash is then set to the exchange's balance, except while the balance already shows something the books are about
+to book (a recent order's fills, a payout the market list has not shown yet): that would count it twice. An
+uncertain order on a market that has closed is dropped: the settlement reaches the cash through the balance.
 """
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ from .live import COLLECT_GRACE_S, LiveExecutor
 
 log = logging.getLogger(__name__)
 EXTERNAL_KEY = "live:external"
+PENDING_SYNC_S = 300.0  # an order placed this recently and not yet accounted for holds the cash sync
 
 
 @dataclass
@@ -36,7 +39,7 @@ class ReconcileResult:
     mismatches: List[str] = field(default_factory=list)  # pause entries and alert
     notes: List[str] = field(default_factory=list)  # worth a message, nothing to fix
     cash_drift: float = 0.0
-    refresh_catalog: bool = False  # a held position vanished: re-read the market list before believing it
+    refresh_catalog: bool = False  # a held position vanished or settled: re-read the market list (it pays out)
 
 
 class Reconciler:
@@ -48,6 +51,7 @@ class Reconciler:
         self._vanished: Set[str] = set()  # exchanges whose position vanished once already (settled?)
         self._seen: Dict[str, float] = {}  # exchange → the difference found last time
         self._avg: Dict[str, float] = {}  # exchange → average cost, from the last positions read
+        self._settled_asked: Set[str] = set()  # held exchanges reported settled, market list already re-read
 
     def blocked_exchanges(self) -> Set[str]:
         """Exchanges where the owner holds a position: the engine keeps out of their races."""
@@ -76,6 +80,15 @@ class Reconciler:
         external = self.external
         for ex in [ex for ex in external if ex in skip]:  # settled: the position is gone
             del external[ex]
+        settled_held = {p.exchange_id for p in positions if p.settled} & {ex for ex, q in bot.items() if abs(q) >= 0.5}
+        if settled_held - self._settled_asked:  # paid out on the exchange, still held in the books
+            result.refresh_catalog = True
+        self._settled_asked = settled_held
+        for o in [o for o in self.executor.uncertain()
+                  if o.exchange_id in skip and now >= o.expires_at + COLLECT_GRACE_S]:
+            self.executor.drop(o)  # nothing left to read there: whatever it did reaches the cash through the balance
+            result.notes.append(f"{o.race}: an order whose outcome was unknown is on a market that has closed; "
+                                "left to the settlement")
         busy = {o.exchange_id for o in self.executor.orders.values() if o.state == "open"}
         busy |= {o.exchange_id for o in self.executor.uncertain() if now < o.expires_at + COLLECT_GRACE_S}
         uncertain = {o.exchange_id for o in self.executor.uncertain()}
@@ -98,6 +111,10 @@ class Reconciler:
                    if ex not in actual and ex not in bot and ex not in external and ex not in uncertain]:
             del self._seen[ex]
         self.store.set_kv(EXTERNAL_KEY, json.dumps(external, sort_keys=True))
+        recent = [o for o in self.executor.orders.values() if o.placed_at >= now - PENDING_SYNC_S]
+        if recent or settled_held or result.refresh_catalog:
+            log.info("cash sync waits: the balance may already show fills or a payout the books will book shortly")
+            return result
         result.cash_drift = self.ledger.sync_cash(self.api.balance())
         if abs(result.cash_drift) >= 1:
             log.info("cash synced to the exchange balance (%+.2f)", result.cash_drift)
