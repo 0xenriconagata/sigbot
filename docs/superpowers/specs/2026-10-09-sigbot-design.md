@@ -155,8 +155,9 @@ Real money reacts to results within seconds; student orders and stale quotes don
 | `live40` | 40,000 | after 3 clean live days (no unhandled errors, no unhedged basket > 2 min, P&L ≥ 0) and `analyze` showing gaps close by the tournament moving |
 | `live80` | 80,000 | election week, if still clean |
 
-Gates are checked by `sigbot run` the first time a stage starts (`sigbot gate` shows the evidence); `FORCE_STAGE=1`
-is the owner's override. "No errors" means no error events: crashes, position mismatches, unhedged baskets. The gap
+Gates are checked by `sigbot run` the first time a stage starts (`sigbot gate` shows the evidence);
+`FORCE_STAGE=<stage>` is the owner's override for that one stage. Errors count over the last 2 (live10) or 3 days;
+live P&L is the bot's own (realized, locked basket profit, open positions at their last bid). "No errors" means no error events: crashes, position mismatches, unhedged baskets. The gap
 condition for `live40`: of the gaps that closed, the tournament's price did at least half of the closing on average.
 `live80` opens from `LIVE80_FROM` (Nov 1).
 

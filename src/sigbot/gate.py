@@ -8,8 +8,9 @@
           LIVE80_FROM (election week).
 Live P&L is the bot's own (report.live_pnl): realized, locked basket profit, open positions at their last bid; not
 the owner's positions, and not baskets marked down by the spread.
-A gate is checked once, the first time `sigbot run` starts in that stage; after that a restart (a crash, a
-reboot, an update) does not ask again. FORCE_STAGE=1 starts a stage whose gate is closed: the owner's call.
+A gate is checked when `sigbot run` starts a stage; once live trading in it has begun, a restart (a crash, a
+reboot, an update) does not ask again. FORCE_STAGE=<stage> starts that one stage although its gate is closed: the
+owner's call (it does not carry over to the next stage).
 """
 from __future__ import annotations
 

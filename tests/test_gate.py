@@ -7,6 +7,7 @@ from sigbot import cli, gate
 from sigbot.config import ConfigError, load_settings
 from sigbot.ledger import Ledger
 from sigbot.ledger_types import Fill
+from sigbot.sig.client import SigError
 from sigbot.sig.models import Quote
 from sigbot.store import Store
 
@@ -89,13 +90,13 @@ def test_live80_waits_for_election_week(tmp_path):
 def test_run_refuses_a_live_stage_whose_gate_is_closed_before_any_network_call(tmp_path, capsys):
     assert cli.cmd_run(cfg(tmp_path, stage="live10")) == 2
     out = capsys.readouterr().out
-    assert "Gate for live10: CLOSED" in out and "FORCE_STAGE=1" in out
+    assert "Gate for live10: CLOSED" in out and "FORCE_STAGE=live10" in out
 
 
-def test_a_stage_is_entered_once_and_force_stage_overrides_a_closed_gate(tmp_path, capsys):
+def test_a_stage_entered_once_is_not_asked_again(tmp_path, capsys):
     store = Store(tmp_path / "db.sqlite")
-    assert cli.open_stage(cfg(tmp_path, stage="live10", force_stage=1), store, {}, None) is True
-    assert gate.entered(store, "live10") is not None
+    assert cli.open_stage(cfg(tmp_path, stage="live10", force_stage="live10"), store, {}, None) is True
+    gate.enter(store, "live10", T0)
     capsys.readouterr()
     assert cli.open_stage(cfg(tmp_path, stage="live10"), store, {}, None) is True  # entered: never asked again
     assert capsys.readouterr().out == ""
@@ -164,3 +165,65 @@ def test_an_open_fair_value_position_counts_at_its_last_recorded_bid(tmp_path):
     store.record_sig_quotes(T0 + 3 * DAY, [Quote("d", "m", 0.50, 0.52, None)])
     g = gate.check("live40", store, c, T0 + 3.2 * DAY, lambda: 0.65)
     assert not g.ok and "live P&L -80" in g.text()
+
+
+def test_force_stage_overrides_only_the_stage_it_names(tmp_path):
+    store = Store(tmp_path / "db.sqlite")
+    assert cli.open_stage(cfg(tmp_path, stage="live40", force_stage="live10"), store, {}, None) is False
+    assert cli.open_stage(cfg(tmp_path, stage="live10", force_stage="live10"), store, {}, None) is True
+
+
+def test_force_stage_must_name_a_live_stage():
+    with pytest.raises(ConfigError):
+        load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "FORCE_STAGE": "1"})
+
+
+class FakeLiveApi:
+    def __init__(self, cancel_error=None):
+        self.cancel_error = cancel_error
+
+    def markets(self, status="open"):
+        return []
+
+    def cancel_all(self):
+        if self.cancel_error:
+            raise self.cancel_error
+        return 0
+
+    def balance(self):
+        raise RuntimeError("stop here: the scope check passed")
+
+
+class FakeTelegram:
+    sent = []
+
+    def __init__(self, token, chat_id):
+        pass
+
+    def send(self, text):
+        FakeTelegram.sent.append(text)
+
+
+def start_live(tmp_path, monkeypatch, api):
+    c = cfg(tmp_path, stage="live10", force_stage="live10")
+    monkeypatch.setattr(cli, "make_api", lambda cfg: api)
+    monkeypatch.setattr(cli, "setup_logging", lambda path: None)
+    monkeypatch.setattr(cli, "Telegram", FakeTelegram)
+    FakeTelegram.sent = []
+    return c
+
+
+def test_a_live_stage_is_entered_only_once_the_key_may_trade(tmp_path, monkeypatch):
+    c = start_live(tmp_path, monkeypatch, FakeLiveApi(SigError(403, "INSUFFICIENT_SCOPES", "trade scope required")))
+    assert cli.cmd_run(c) == 2  # the owner must act: systemd does not restart it
+    assert gate.entered(Store(c.db_path), "live10") is None and "trade" in FakeTelegram.sent[0]
+    c = start_live(tmp_path, monkeypatch, FakeLiveApi())
+    with pytest.raises(RuntimeError, match="scope check passed"):
+        cli.cmd_run(c)
+    assert gate.entered(Store(c.db_path), "live10") is not None
+
+
+def test_a_passing_auth_failure_at_live_start_is_left_to_the_restart(tmp_path, monkeypatch):
+    c = start_live(tmp_path, monkeypatch, FakeLiveApi(SigError(401, "UNAUTHORIZED", "upstream auth failed")))
+    with pytest.raises(SigError):  # exit 1: systemd starts it again
+        cli.cmd_run(c)

@@ -50,6 +50,9 @@ from .store import Store
 
 
 HISTORY_FROM = datetime(2026, 10, 1, tzinfo=timezone.utc).timestamp()  # the tournament began
+# answers to the live start-up's cancel-all that only the owner can fix (a restart would not): exit 2
+KEY_PROBLEMS = {"INSUFFICIENT_SCOPES", "INVALID_API_KEY", "API_KEY_REVOKED", "API_KEY_EXPIRED",
+                "TERMS_NOT_ACKNOWLEDGED", "ACCOUNT_BANNED", "FORBIDDEN"}
 HISTORY_READS_PER_MIN = 20  # a running bot needs about 40 of the account's 100 reads a minute
 
 
@@ -183,17 +186,20 @@ def _gate(stage: str, cfg: Settings, store: Store, mapping, api: SigApi) -> gate
 
 
 def open_stage(cfg: Settings, store: Store, mapping, api: SigApi) -> bool:
-    """A live stage starts through its gate, checked the first time only (FORCE_STAGE=1 overrides a closed one)."""
+    """A live stage starts through its gate, checked until the stage has started (cmd_run enters it once the key has
+    shown it may trade). FORCE_STAGE=<that stage> overrides a closed gate for that stage only."""
     if not cfg.live or gate.entered(store, cfg.stage) is not None:
         return True
     g = _gate(cfg.stage, cfg, store, mapping, api)
     print(g.text())
-    if not g.ok and not cfg.force_stage:
-        print(f"{cfg.stage} is not open yet: keep STAGE at the stage you are in, or set FORCE_STAGE=1 to start it "
-              "anyway.")
-        return False
-    gate.enter(store, cfg.stage, time.time())
-    return True
+    if g.ok:
+        return True
+    if cfg.force_stage == cfg.stage:
+        print(f"FORCE_STAGE={cfg.stage}: starting {cfg.stage} although its gate is closed.")
+        return True
+    print(f"{cfg.stage} is not open yet: keep STAGE at the stage you are in, or set FORCE_STAGE={cfg.stage} to start "
+          "it anyway.")
+    return False
 
 
 def cmd_run(cfg: Settings) -> int:
@@ -210,10 +216,15 @@ def cmd_run(cfg: Settings) -> int:
         try:
             api.cancel_all()  # also proves the key may trade: a read-only key stops here, not in a restart loop
         except SigError as e:
-            if e.status in (401, 403):
-                print(f"Live trading needs an API key with the trade scope: {e}")
-                return 2
-            raise
+            if e.code not in KEY_PROBLEMS:
+                raise  # passing (an upstream 401, a 5xx): exit 1, and systemd starts it again
+            text = (f"sigbot did not start {cfg.stage}: {e.code}: {e.message}. Live trading needs a valid API key "
+                    "with the read and trade scopes, on an account that has accepted the Terms. Fix .env, then "
+                    "systemctl start sigbot.")
+            print(text)
+            telegram.send(text)
+            return 2
+        gate.enter(store, cfg.stage, time.time())  # the stage counts from here: the key may trade
         ledger = Ledger(store, "live", api.balance())
         executor = LiveExecutor(api, ledger, cfg)
         reconciler = Reconciler(api, ledger, executor)
