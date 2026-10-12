@@ -129,6 +129,8 @@ What changes once it is live:
 - Every minute it compares the exchange's positions and balance with its books. Positions you hold yourself are
   left alone and the bot stays out of those races. If its own positions differ from the exchange, it corrects its
   books, pauses new entries and tells you: look at `sigbot report`, then send `/resume`.
+- New entries wait until the positions have been read once after a start, and pause while they cannot be read for
+  more than 5 minutes (exits go on). This one resumes by itself when the reads work again.
 - Do not trade by hand in a race the bot holds: that looks like a mismatch and pauses it.
 - A basket whose legs filled unevenly is completed within 2 minutes if that stays near break-even; otherwise the
   extra shares are sold and you get a message.
