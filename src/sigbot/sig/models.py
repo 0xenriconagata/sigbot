@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
+
+TICK = 0.005  # every limit price sits on this tick, between TICK and 1 - TICK
 
 
 def _f(x: Any) -> Optional[float]:
@@ -137,3 +140,53 @@ class HeldPosition:
         return cls(str(d["exchangeId"]), str(d["marketId"]), str(d.get("marketTitle", "")),
                    float(d["quantity"]), float(d.get("avgCost") or 0.0), _f(d.get("currentPrice")),
                    bool(d.get("settled")))
+
+
+@dataclass(frozen=True)
+class OrderResult:
+    """One placed order, or one leg of a multi-leg order, as the engine reports it. `action`/`side` are canonical
+    (absent on non-engine routes): a sell beyond the holding comes back as its complement buy. `order_id` is None
+    for a buy the engine accepted as a no-op (resting buys there already commit the balance)."""
+    order_id: Optional[str]
+    exchange_id: str
+    open: bool
+    quantity_traded: float
+    total_cost: float  # side-relative notional of what traded at placement
+    action: Optional[str] = None
+    side: Optional[str] = None
+    remaining: Optional[float] = None
+    terminal_reason: Optional[str] = None
+
+    @classmethod
+    def from_json(cls, d: Dict[str, Any]) -> "OrderResult":
+        oid = d.get("orderId")
+        return cls(None if oid is None else str(oid), str(d["exchangeId"]), bool(d.get("open")),
+                   _f(d.get("quantityTraded")) or 0.0, _f(d.get("totalCost")) or 0.0, d.get("action"),
+                   d.get("side"), _f(d.get("remainingQuantity")), d.get("terminalReasonCode"))
+
+    @property
+    def avg_price(self) -> Optional[float]:
+        return self.total_cost / self.quantity_traded if self.quantity_traded > 0 else None
+
+
+@dataclass(frozen=True)
+class OrderFills:
+    """Lifetime totals of one order: what it filled at placement and while it rested."""
+    order_id: str
+    filled: float  # shares (the API signs NO quantities negative; this is the size)
+    avg_price: Optional[float]  # side-relative, None before the first fill
+
+    @classmethod
+    def from_json(cls, d: Dict[str, Any]) -> "OrderFills":
+        return cls(str(d["orderId"]), abs(_f(d.get("totalQuantityFilled")) or 0.0), _f(d.get("avgFillPrice")))
+
+
+@dataclass(frozen=True)
+class Candle:
+    """One price-history bucket from the tournament's trades: `close` is None for an hour without trades."""
+    ts: float  # bucket start, epoch seconds
+    close: Optional[float]
+
+    @classmethod
+    def from_json(cls, d: Dict[str, Any]) -> "Candle":
+        return cls(datetime.fromisoformat(str(d["time"]).replace("Z", "+00:00")).timestamp(), _f(d.get("close")))

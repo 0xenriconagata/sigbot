@@ -4,9 +4,7 @@ from __future__ import annotations
 import math
 from typing import Callable, List, Optional, Sequence, Tuple
 
-from ..sig.models import Level
-
-TICK = 0.005
+from ..sig.models import TICK, Level  # noqa: F401  (TICK is re-exported for the strategies)
 
 
 def tick_down(p: float) -> float:

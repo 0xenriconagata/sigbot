@@ -4,7 +4,8 @@ Retry policy (from the API docs): 429 waits Retry-After (default 60 s); 503 TX_C
 SERVICE_UNAVAILABLE back off with jitter; 409 REQUEST_IN_FLIGHT waits 90 s; 502
 ORDER_STATUS_UNKNOWN is retried with the same body (same idempotency key, so never placed
 twice). Every other 4xx is raised at once: a retry would not fix it. A POST without an
-idempotencyKey is retried only after a 429, because any other failure may have been processed.
+idempotencyKey is retried only after a 429, because any other failure may have been processed,
+unless the caller marks it safe to repeat (cancel-all: each retry cancels whatever is still open).
 """
 from __future__ import annotations
 
@@ -79,16 +80,16 @@ class SigClient:
     def get(self, path: str, **params: Any) -> Any:
         return self._request("GET", path, params={k: v for k, v in params.items() if v is not None})
 
-    def post(self, path: str, body: Dict[str, Any]) -> Any:
-        return self._request("POST", path, json=body)
+    def post(self, path: str, body: Dict[str, Any], retry_safe: bool = False) -> Any:
+        return self._request("POST", path, json=body, retry_safe=retry_safe)
 
     def delete(self, path: str) -> Any:
         return self._request("DELETE", path)
 
     def _request(self, method: str, path: str, params: Optional[Dict[str, Any]] = None,
-                 json: Optional[Dict[str, Any]] = None) -> Any:
+                 json: Optional[Dict[str, Any]] = None, retry_safe: bool = False) -> Any:
         bucket = self.reads if method == "GET" else self.writes
-        unkeyed_post = method == "POST" and not (json or {}).get("idempotencyKey")
+        unkeyed_post = method == "POST" and not retry_safe and not (json or {}).get("idempotencyKey")
         for attempt in range(1, self.max_attempts + 1):
             bucket.acquire()
             try:
