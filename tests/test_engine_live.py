@@ -361,3 +361,20 @@ def test_a_basket_exit_that_fills_unevenly_finishes_selling_instead_of_buying_ba
     fills = engine.tick()
     assert [(f.reason, f.exchange_id, f.action, f.qty) for f in fills] == [("arb-unwind", "or", "sell", 60)]
     assert engine.store.events_since(0, "error") == []
+
+
+def test_a_market_listed_after_a_basket_was_bought_leaves_the_basket_alone(world):
+    engine, x, ledger, now, sent = world
+    for ex, px in (("od", 0.47), ("or", 0.50)):
+        ledger.apply(Fill(now[0] - 7200, "live", "arb", "S-OH", ex, "no", "buy", 100, px, "arb-entry"))
+    x.pos = {"od": -100, "or": -100}
+    x.market_list.append(MarketInfo("m5", "Will an Independent candidate win the Ohio Senate?", "open", ("oi",), None))
+    engine._refresh_catalog(now[0])
+    assert len(engine.catalog.races["S-OH"].legs) == 3
+    x.q["oi"] = Quote("oi", "m5", 0.01, 0.03, None)
+    x.b["oi"] = Book("oi", (Level(0.01, 30),), (Level(0.03, 1000),))  # a thin new book: no completing it
+    for _ in range(2):
+        engine.tick()
+        now[0] += CFG.arb_repair_s
+    assert {(h.exchange_id, h.qty) for h in ledger.of("arb")} == {("od", 100), ("or", 100)}
+    assert engine.store.events_since(0, "error") == []

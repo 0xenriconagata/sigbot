@@ -31,7 +31,7 @@ from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set
 
 import httpx
 
-from .catalog import Catalog
+from .catalog import Catalog, Race
 from .config import Settings
 from .fair import FairValue, fair_value
 from .ledger import Ledger, value_of
@@ -50,6 +50,7 @@ FAIR_LOG_EVERY = 300.0
 REF_RETRY_S = 60.0  # after a reference failure: a source stuck in its retries must not slow every cycle's exits
 CATALOG_SUSPECT_MAX = 4  # a list missing known markets is refused this many refreshes in a row (~1 h), then accepted
 RECONCILE_STALE_N = 5  # live: new entries wait while the positions have gone unread this many RECONCILE_S
+BASKET_LEG_WINDOW_S = 3600.0  # a basket leg held at 0 counts as missing this long after the race's last basket fill
 
 
 def utc_day(ts: float) -> str:
@@ -255,6 +256,18 @@ class Engine:
                     out += intents
         return out
 
+    def _basket_race(self, race: Race, holdings: List[Holding], now: float) -> Race:
+        """The legs a held basket is made of. A leg the bot holds nothing on is part of it only within
+        BASKET_LEG_WINDOW_S of the race's last basket fill (a leg an entry or exit left at 0); later it is a market
+        listed after the basket was bought, which the basket does not need: it pays the same whoever wins."""
+        held = {h.exchange_id for h in holdings}
+        if all(l.exchange_id in held for l in race.legs):
+            return race
+        last = self.store.last_fill_ts(self.ledger.mode, "arb", race.key)
+        if last is not None and now - last <= BASKET_LEG_WINDOW_S:
+            return race
+        return Race(race.key, tuple(l for l in race.legs if l.exchange_id in held))
+
     def _note_exits(self, fills: List[Fill]) -> None:
         self._exiting |= {f.race for f in fills if f.reason == "arb-exit"}
 
@@ -268,6 +281,7 @@ class Engine:
         for race_key in sorted(held_races):
             race = self.catalog.races.get(race_key)
             holdings = self.ledger.of("arb", race_key)
+            race = self._basket_race(race, holdings, now) if race else None
             if race is None or not arb.uneven(race, holdings):
                 self._uneven_since.pop(race_key, None)
                 self._unhedged_reported.discard(race_key)

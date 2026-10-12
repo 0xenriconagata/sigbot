@@ -178,6 +178,12 @@ class Store:
                                    (mode, since)).fetchall()
         return {r[0] for r in rows}
 
+    def last_fill_ts(self, mode: str, strategy: str, race: str) -> Optional[float]:
+        with self._lock:
+            row = self.db.execute("SELECT MAX(ts) FROM fills WHERE mode=? AND strategy=? AND race=?",
+                                  (mode, strategy, race)).fetchone()
+        return None if row is None or row[0] is None else float(row[0])
+
     def get_kv(self, key: str) -> Optional[str]:
         with self._lock:
             row = self.db.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
