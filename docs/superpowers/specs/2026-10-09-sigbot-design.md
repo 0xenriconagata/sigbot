@@ -89,7 +89,8 @@ resting-quote question.
   capital. A basket that is still a buy (bids above the bar) is never sold early: selling and re-buying only loses
   the spread.
 - **Live only (Plan 2):** one multi-leg order with a 15-second expiry; uneven fills are repaired within 2 minutes at
-  up to break-even + 0.02, otherwise the excess is sold and an alert sent.
+  up to break-even + 0.02, otherwise the excess is sold and an alert sent. A repair buy completes a basket already
+  held, so the risk limits treat it as an exit.
 
 ### 3.2 Fair value (short holds)
 - **Fair value per race** from Kalshi and Polymarket:
@@ -109,7 +110,8 @@ resting-quote question.
 - **Exits** (stops are anchored to the fair value at entry, so a position bought 3 points under fair does not need
   a 6-point move to stop out):
   - Price stop, needs no reference data: the tournament's own bid, confirmed by the last trade, is 0.05 below the
-    anchor → sell everything.
+    anchor → sell everything. The last trade carries no time, so an old one cannot veto the stop: a bid that stays
+    below for `CONV_STOP_CONFIRM_S` (2 minutes) confirms it on its own.
   - Fair stop: the fair value fell 0.03 below the anchor → sell everything.
   - Take profit: sell everything once the bid is within 0.005 of fair, at a profit.
   - Time stop: after 72 hours, sell everything once the bid is within the uncertainty of fair, profit or not — a
@@ -153,6 +155,11 @@ Real money reacts to results within seconds; student orders and stale quotes don
 | `live40` | 40,000 | after 3 clean live days (no unhandled errors, no unhedged basket > 2 min, P&L ≥ 0) and `analyze` showing gaps close by the tournament moving |
 | `live80` | 80,000 | election week, if still clean |
 
+Gates are checked by `sigbot run` the first time a stage starts (`sigbot gate` shows the evidence); `FORCE_STAGE=1`
+is the owner's override. "No errors" means no error events: crashes, position mismatches, unhedged baskets. The gap
+condition for `live40`: of the gaps that closed, the tournament's price did at least half of the closing on average.
+`live80` opens from `LIVE80_FROM` (Nov 1).
+
 Limits are always enforced in code (`risk.py`) and override the strategies:
 - Cash ≥ 20,000.
 - Per race ≤ 8% of the cap; baskets ≤ 30% of it.
@@ -160,7 +167,7 @@ Limits are always enforced in code (`risk.py`) and override the strategies:
 - Daily loss stop at 3%: equity is marked at the mid (at cost when the book is wider than 0.10, so spread noise alone
   cannot trip it) against a baseline taken at 00:00 UTC and saved in the store, so a restart cannot reset it.
   Entries pause until the next day; exits continue.
-- Telegram `/pause` and `/stop`, plus a `data/KILL` file.
+- Telegram `/pause` and `/stop` (saved: they last through restarts until `/resume`), plus a `data/KILL` file.
 - Exits are never blocked and always get their order-book read.
 
 ## 5. Architecture
@@ -219,7 +226,12 @@ The live executor (Plan 2) slots in without touching the strategies.
 - **Market changes:** the market list is re-read every 15 minutes; holdings in settled markets are paid out at the
   recorded outcome (YES/NO/REFUND) and new markets are picked up. Exchanges missing from a price read are logged.
 - **Restarts:** the ledger and the daily loss baseline live in SQLite, so the bot resumes where it was. In live mode
-  it also cancels all resting orders at start-up and reconciles with exchange positions (Plan 2).
+  it also cancels all resting orders at start-up, books what the last run's orders filled, and reconciles with the
+  exchange's positions.
+- **Reconciliation (live, every 60 s):** positions and balance are read from the exchange. The owner's own positions
+  are kept apart and the bot stays out of their races. A difference in the bot's own positions, seen twice in a row
+  (reports can lag fills), corrects its books to the exchange, pauses new entries and alerts. Cash is the exchange's
+  balance.
 
 ## 8. Testing
 - **Unit tests** (pytest + respx) for every module: pure logic tested directly, HTTP mocked. 154 tests pass against
@@ -238,7 +250,7 @@ The live executor (Plan 2) slots in without touching the strategies.
 | Plan | Scope | Target |
 |---|---|---|
 | 1. Practice mode | Everything in §5 + deploy + Telegram; runs 24/7 in practice | Oct 10–12 |
-| 2. Live trading | Live executor (multi-leg baskets, repairs, expiries, canonical-response handling), reconciliation every 60 s, cash sync, start-up cancel-all, stage gating, history-based go/no-go, realtime-client prototype | Oct 13–18 |
+| 2. Live trading | Live executor (multi-leg baskets, repairs, expiries, canonical-response handling), reconciliation every 60 s, cash sync, start-up cancel-all, stage gating, history-based go/no-go (the realtime-client prototype moved to its own plan, 2b, so live trading is not held up by it) | Oct 13–18 |
 | 3. Election night | §3.3 on the realtime feed; rehearsal on recorded data | Oct 19–28 |
 | Freeze | Rehearsal only; fixes but no features | Oct 29 – Nov 2 |
 

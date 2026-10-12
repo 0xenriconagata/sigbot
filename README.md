@@ -13,8 +13,9 @@ It runs two strategies, both of which only take orders already on the book:
   tournament's price is more than ~2–4 points cheaper than fair; take half at half-way, the rest near fair; stop out
   if the fair value moves against the position.
 
-This version runs in **practice mode** (`STAGE=paper`): it reads real prices and books, fills its own orders on paper
-against the real order book, and reports, but never sends an order. Live trading comes next.
+It starts in **practice mode** (`STAGE=paper`): it reads real prices and books, fills its own orders on paper against
+the real order book, and reports, but never sends an order. **Live trading** (`STAGE=live10`, then `live40` and
+`live80`) sends real orders; each stage opens only when its gate's evidence is in (see [Go live](#go-live)).
 
 ## Run it on your PC (to try it)
 
@@ -28,13 +29,16 @@ cp .env.example .env              # once only (it would overwrite your .env); fi
 .venv/Scripts/sigbot map          # match races to Kalshi + Polymarket -> data/mapping.csv
 .venv/Scripts/sigbot verify-map   # cross-check Senate fair values against DeFi Rate
 .venv/Scripts/sigbot run          # practice loop (Ctrl+C to stop)
-.venv/Scripts/sigbot report       # practice results, incl. the share of fills that were "contested"
+.venv/Scripts/sigbot report       # practice results, incl. the share of fills that were "contested"; live results
 .venv/Scripts/sigbot analyze      # how often/fast tournament prices closed gaps to real money
+.venv/Scripts/sigbot gate         # is the next stage open? the evidence, check by check
+.venv/Scripts/sigbot history      # the gap study on hourly history since Oct 1 (about 10 minutes)
 .venv/Scripts/python -m pytest    # tests
 ```
 
-`check`, `map`, `report` and `analyze` share the account's API budget (100 reads a minute across all keys)
-with a running bot: a 429 costs the bot a full minute, so run them sparingly while it is live.
+`check`, `map`, `gate`, `report` and `analyze` share the account's API budget (100 reads a minute across all keys)
+with a running bot: a 429 costs the bot a full minute, so run them sparingly while it is live (`history` paces
+itself to leave the bot its share).
 
 The API returns 403 until the account has a confirmed email, has accepted the current Terms, and has a
 complete Predictions Cup registration (state/territory). `sigbot check` tells you which one is missing.
@@ -93,11 +97,42 @@ systemctl status sigbot --no-pager         # running?
 journalctl -u sigbot -n 100 --no-pager     # recent log (also in /opt/sigbot/data/sigbot.log)
 cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot report
 cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot analyze
+cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot gate
 du -sh /opt/sigbot/data; df -h /           # disk used by the database and logs; space left on the disk
 ```
 
 If the service stops with exit code 2, it found a configuration problem (a bad `.env` or `mapping.csv`) and will
 not restart by itself: the log says what is wrong. Fix it, then `systemctl start sigbot`.
+
+## Go live
+
+Live trading sends real orders with your tournament balance, from the server only (never from two machines).
+
+1. After 2 days of practice on the server, look at the evidence:
+   ```bash
+   cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot gate
+   cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot history
+   ```
+   `gate` must say `Gate for live10: OPEN`. `history` shows whether the tournament's prices have been moving
+   towards real money since Oct 1, which is what the fair-value trades need.
+2. On the tournament site create a new API key with the **read and trade** scopes (My Profile -> API Keys). In
+   `/opt/sigbot/.env` replace `SIG_API_KEY` with it and set `STAGE=live10`, then `systemctl restart sigbot`.
+   Telegram's start message now says `LIVE stage=live10`. Then revoke the old read-only key on the site.
+3. Moving up: when `sigbot gate` shows the next gate OPEN (live40: 3 clean days in live10, live P&L >= 0 and the
+   gap study; live80: the same in live40, from Nov 1), set `STAGE` to it and restart. A gate is checked once, when
+   its stage first starts. `FORCE_STAGE=1` in `.env` starts a stage whose gate is closed: your call.
+
+What changes once it is live:
+- Every order is a limit order that takes what the book shows and expires after 15 s. When the bot starts, and
+  on `/stop`, it cancels **every** resting order in the tournament, including any you placed by hand.
+- Every minute it compares the exchange's positions and balance with its books. Positions you hold yourself are
+  left alone and the bot stays out of those races. If its own positions differ from the exchange, it corrects its
+  books, pauses new entries and tells you: look at `sigbot report`, then send `/resume`.
+- Do not trade by hand in a race the bot holds: that looks like a mismatch and pauses it.
+- A basket whose legs filled unevenly is completed within 2 minutes if that stays near break-even; otherwise the
+  extra shares are sold and you get a message.
+- Do not switch back to `STAGE=paper` while live positions are open: practice mode does not manage them. To stop
+  trading, send `/stop` (exits go on) and let the positions close.
 
 ## Telegram (alerts + remote control)
 
@@ -113,8 +148,8 @@ not restart by itself: the log says what is wrong. Fix it, then `systemctl start
 
 ## Emergency stop
 
-- Telegram `/stop` or `/pause`: immediate, but they last only until the bot restarts (a crash, a reboot or an
-  update).
+- Telegram `/stop` or `/pause`: immediate, and saved: they last through restarts (a crash, a reboot, an update)
+  until `/resume`. `/stop` also pulls every resting order.
 - A stop that survives restarts: `touch /opt/sigbot/data/KILL` on the server (no new entries while the file exists;
   exits go on). `/resume` does not remove it; `rm /opt/sigbot/data/KILL` does.
 - `systemctl stop sigbot` stops the process; it starts again on a reboot unless you also run
