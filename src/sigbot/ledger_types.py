@@ -53,13 +53,15 @@ class Intent:
     action: str
     qty: int
     limit: float
-    reason: str  # arb-entry | arb-exit | conv-entry | conv-half | conv-exit | conv-stop | conv-time
+    # arb-entry | arb-exit | arb-repair | arb-unwind | conv-entry | conv-half | conv-exit | conv-stop | conv-time
+    reason: str
     group: str = ""  # legs of one basket share a group: filled together or not at all
     fair: Optional[float] = None  # fair value of the side bought (conv entries)
 
     @property
     def is_entry(self) -> bool:
-        return self.action == "buy"
+        """New risk. A repair buy completes a basket that is already held (it removes risk), so it is not one."""
+        return self.action == "buy" and self.reason != "arb-repair"
 
     @property
     def max_cost(self) -> float:

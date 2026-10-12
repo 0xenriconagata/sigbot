@@ -7,6 +7,7 @@ settlement payout by ARB_MIN_PROFIT (riskless extra profit). Otherwise baskets a
 settlement: an early sale doubles the traded volume for a fraction of the locked profit, which
 hurts ROI. The one exception (the engine decides): when baskets are using most of their cap and a
 sale returns at least ARB_EARLY_SHARE of the locked profit, free the capital for a better basket.
+Live, each leg of a basket order fills on its own, so a basket can come out uneven: the engine repairs it.
 """
 from __future__ import annotations
 
@@ -15,8 +16,11 @@ from typing import Dict, List, Mapping, Optional, Tuple
 from ..catalog import Race
 from ..config import Settings
 from ..ledger_types import Holding, Intent
-from ..sig.models import Book, Quote
+from ..sig.models import Book, Level, Quote
 from .book import walk_sets
+
+REPAIR = "arb-repair"
+UNWIND = "arb-unwind"
 
 
 def screen_entry(race: Race, quotes: Mapping[str, Quote], cfg: Settings) -> Optional[float]:
@@ -57,6 +61,68 @@ def held_sets(race: Race, holdings: List[Holding]) -> Optional[Tuple[int, float]
     if min(qty) < 1 or max(qty) - min(qty) >= 1:
         return None
     return int(min(qty)), sum(by_ex[l.exchange_id].avg for l in race.legs)
+
+
+def _no_legs(race: Race, holdings: List[Holding]) -> Dict[str, Holding]:
+    return {h.exchange_id: h for h in holdings if h.strategy == "arb" and h.race == race.key and h.side == "no"}
+
+
+def uneven(race: Race, holdings: List[Holding]) -> bool:
+    """The arb strategy holds NO on the race, but not the same number of shares on every leg."""
+    by_ex = _no_legs(race, holdings)
+    if not by_ex:
+        return False
+    qty = [by_ex[l.exchange_id].qty if l.exchange_id in by_ex else 0.0 for l in race.legs]
+    return max(qty) - min(qty) >= 1
+
+
+def _take(ladder: List[Level], qty: int) -> Tuple[int, float, float]:
+    """(shares, notional, worst price) taking up to `qty` from the top of `ladder`."""
+    got, notional, worst = 0, 0.0, 0.0
+    for lv in ladder:
+        if got >= qty:
+            break
+        n = int(min(lv.quantity, qty - got))
+        if n <= 0:
+            continue
+        got, notional, worst = got + n, notional + n * lv.price, lv.price
+    return got, notional, worst
+
+
+def repair_intents(race: Race, holdings: List[Holding], books: Mapping[str, Book], cfg: Settings,
+                   give_up: bool) -> List[Intent]:
+    """Even out an uneven basket. Before `give_up`: buy every short leg up to the longest, all at once and only
+    if the completed sets cost at most break-even (k - 1 each) + ARB_REPAIR_SLACK at what the books offer now;
+    otherwise wait for a better book. After: sell each leg's excess over the shortest into what its book bids."""
+    by_ex = _no_legs(race, holdings)
+    qty = {l.exchange_id: int(by_ex[l.exchange_id].qty) if l.exchange_id in by_ex else 0 for l in race.legs}
+    top, low = max(qty.values()), min(qty.values())
+    if top - low < 1 or any(l.exchange_id not in books for l in race.legs):
+        return []
+    out: List[Intent] = []
+    if not give_up:
+        budget = top * (len(race.legs) - 1 + cfg.arb_repair_slack) - sum(h.cost for h in by_ex.values())
+        spend = 0.0
+        for l in race.legs:
+            need = top - qty[l.exchange_id]
+            if need < 1:
+                continue
+            got, notional, worst = _take(books[l.exchange_id].ladder("no", "buy"), need)
+            if got < need:  # the book cannot complete it now
+                return []
+            spend += notional
+            out.append(Intent("arb", race.key, l.exchange_id, "no", "buy", need, worst, REPAIR,
+                              group=f"repair:{race.key}"))
+        return out if spend <= budget + 1e-9 else []
+    for l in race.legs:
+        excess = qty[l.exchange_id] - low
+        if excess < 1:
+            continue
+        got, _, worst = _take(books[l.exchange_id].ladder("no", "sell"), excess)
+        if got >= 1:
+            out.append(Intent("arb", race.key, l.exchange_id, "no", "sell", got, worst, UNWIND,
+                              group=f"unwind:{race.key}"))
+    return out
 
 
 def exit_bar(race: Race, cost_per_set: float, cfg: Settings, allow_early: bool = False) -> float:

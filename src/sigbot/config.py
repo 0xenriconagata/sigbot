@@ -58,6 +58,10 @@ class Settings:
     # share of the locked-in profit; otherwise baskets are held to settlement
     arb_capital_bound_frac: float = 0.8
     arb_early_share: float = 0.5
+    # live: a basket whose legs filled unevenly is completed within ARB_REPAIR_S if the completed sets cost at
+    # most break-even + ARB_REPAIR_SLACK each; otherwise the excess is sold
+    arb_repair_s: float = 120.0
+    arb_repair_slack: float = 0.02
     # convergence (fair-value trades, short holds)
     conv_min_edge: float = 0.02
     conv_unc_mult: float = 1.0
@@ -125,11 +129,11 @@ def _validate(s: Settings) -> None:
     positive = ("read_budget", "write_budget", "sig_poll_s", "ref_poll_s", "ref_max_age_s", "min_order_qty",
                 "paper_start_cash", "arb_max_sets", "kalshi_min_oi", "poly_min_depth", "catalog_refresh_s",
                 "fair_outage_alert_s", "conv_max_hold_h", "arb_min_profit", "conv_min_edge", "conv_stop",
-                "live_order_expiry_s", "max_orders_per_tick")
+                "live_order_expiry_s", "max_orders_per_tick", "arb_repair_s")
     non_negative = ("conv_exit_band", "conv_unc_mult", "cash_floor", "max_books_per_tick", "conv_stop_cooldown_h")
     fractions = ("race_cap_frac", "arb_cap_frac", "net_cap_frac", "daily_loss_frac", "arb_depth_frac",
                  "arb_capital_bound_frac", "arb_early_share", "conv_kelly", "conv_take_half_at", "conv_depth_frac",
-                 "conv_price_stop", "ref_max_spread", "ref_max_other", "ref_max_disagree")
+                 "conv_price_stop", "ref_max_spread", "ref_max_other", "ref_max_disagree", "arb_repair_slack")
 
     for name in positive:
         v = getattr(s, name)
