@@ -345,3 +345,19 @@ def test_fills_the_report_showed_late_are_found_before_anything_is_called_a_mism
         engine.tick()
     assert not engine.control.paused and engine.store.events_since(0, "error") == []
     assert ledger.of("conv")[0].qty == 180 and any("S-TX conv-entry: buy 80 YES" in m for m in sent)
+
+
+def test_a_basket_exit_that_fills_unevenly_finishes_selling_instead_of_buying_back(world):
+    engine, x, ledger, now, sent = world
+    for ex, px in (("od", 0.47), ("or", 0.50)):
+        ledger.apply(Fill(now[0], "live", "arb", "S-OH", ex, "no", "buy", 100, px, "arb-entry"))
+    x.pos = {"od": -100, "or": -100}
+    set_market(x, "od", 0.485, 0.49)
+    set_market(x, "or", 0.48, 0.49)  # NO bids 0.51 + 0.51: worth selling now
+    x.policy = lambda leg: (leg.qty if leg.exchange_id == "od" else 40, False)
+    engine.tick()  # the exit sells 100 sets' worth on "od" but only 40 on "or"
+    x.policy = lambda leg: (leg.qty, False)
+    now[0] += 15
+    fills = engine.tick()
+    assert [(f.reason, f.exchange_id, f.action, f.qty) for f in fills] == [("arb-unwind", "or", "sell", 60)]
+    assert engine.store.events_since(0, "error") == []

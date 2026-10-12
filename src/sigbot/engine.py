@@ -89,6 +89,7 @@ class Engine:
         self._reconciled_at: Optional[float] = None  # live: the last time the positions were read and compared
         self._uneven_since: Dict[str, float] = {}  # basket race → when its legs were first seen uneven
         self._unhedged_reported: Set[str] = set()
+        self._exiting: Set[str] = set()  # basket races whose exit filled (partly): the rest is sold, not bought back
         self._stop_watch: Dict[tuple, float] = {}  # conv holding → since when its exit price is under the stop
         self._blocked: Set[str] = set()  # races where the owner holds a position: no new entries
 
@@ -254,21 +255,29 @@ class Engine:
                     out += intents
         return out
 
+    def _note_exits(self, fills: List[Fill]) -> None:
+        self._exiting |= {f.race for f in fills if f.reason == "arb-exit"}
+
     def _repairs(self, now: float, claimed: set) -> List[Intent]:
         """Live baskets whose legs filled unevenly: completed within ARB_REPAIR_S if that stays near break-even,
-        otherwise the excess is sold (and reported: an unhedged basket counts against the stage gates)."""
+        otherwise the excess is sold (and reported: an unhedged basket counts against the stage gates). A basket
+        left uneven by its own exit finishes selling at once: buying the sold leg back would only pay the spread."""
         out: List[Intent] = []
-        for race_key in sorted({h.race for h in self.ledger.of("arb")}):
+        held_races = {h.race for h in self.ledger.of("arb")}
+        self._exiting &= held_races
+        for race_key in sorted(held_races):
             race = self.catalog.races.get(race_key)
             holdings = self.ledger.of("arb", race_key)
             if race is None or not arb.uneven(race, holdings):
                 self._uneven_since.pop(race_key, None)
                 self._unhedged_reported.discard(race_key)
+                self._exiting.discard(race_key)
                 continue
             if race_key in claimed:  # an order there is still resting: judge the legs once it is accounted for
                 continue
-            give_up = now - self._uneven_since.setdefault(race_key, now) >= self.cfg.arb_repair_s
-            if give_up and race_key not in self._unhedged_reported:
+            exiting = race_key in self._exiting
+            give_up = exiting or now - self._uneven_since.setdefault(race_key, now) >= self.cfg.arb_repair_s
+            if give_up and not exiting and race_key not in self._unhedged_reported:
                 self._unhedged_reported.add(race_key)
                 legs = ", ".join(f"{h.exchange_id} x{h.qty:.0f}" for h in holdings)
                 text = f"{race_key}: basket legs still uneven after {self.cfg.arb_repair_s:.0f} s ({legs}): " \
@@ -414,6 +423,7 @@ class Engine:
         collect = getattr(self.executor, "collect", None)
         late = collect(now) if collect else []
         late += self._reconcile(now)
+        self._note_exits(late)
         self._blocked = {self.catalog.by_exchange[ex].race for ex in self._owner_exchanges()
                          if ex in self.catalog.by_exchange}
         self._refresh_refs(now)  # each source when it is due
@@ -429,6 +439,7 @@ class Engine:
         self.loss_stopped = self.risk.loss_stopped(state)
         approved, notes = self.risk.approve(intents, state)
         fills = self.executor.execute(approved, self.books)
+        self._note_exits(fills)
         self._problems(now)
         self._report(now, late + fills, notes, risk_equity)
         self.last_tick = now
@@ -501,6 +512,7 @@ class Engine:
         late = start()
         now = self.clock()
         late += self._reconcile(now, force=True)
+        self._note_exits(late)
         if late:
             self._report(now, late, [], self.equity("mid"))
 
