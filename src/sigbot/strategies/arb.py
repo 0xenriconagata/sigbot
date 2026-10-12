@@ -21,6 +21,7 @@ from .book import walk_sets
 
 REPAIR = "arb-repair"
 UNWIND = "arb-unwind"
+UNWIND_SLIP = 0.01  # an unwind sells at most this far under the best bid now; the rest waits for the next cycles
 
 
 def screen_entry(race: Race, quotes: Mapping[str, Quote], cfg: Settings) -> Optional[float]:
@@ -76,11 +77,12 @@ def uneven(race: Race, holdings: List[Holding]) -> bool:
     return max(qty) - min(qty) >= 1
 
 
-def _take(ladder: List[Level], qty: int) -> Tuple[int, float, float]:
-    """(shares, notional, worst price) taking up to `qty` from the top of `ladder`."""
+def _take(ladder: List[Level], qty: int, floor: float = 0.0) -> Tuple[int, float, float]:
+    """(shares, notional, worst price) taking up to `qty` from the top of `ladder` (a sell ladder: no lower than
+    `floor`)."""
     got, notional, worst = 0, 0.0, 0.0
     for lv in ladder:
-        if got >= qty:
+        if got >= qty or lv.price < floor - 1e-9:
             break
         n = int(min(lv.quantity, qty - got))
         if n <= 0:
@@ -93,7 +95,8 @@ def repair_intents(race: Race, holdings: List[Holding], books: Mapping[str, Book
                    give_up: bool) -> List[Intent]:
     """Even out an uneven basket. Before `give_up`: buy every short leg up to the longest, all at once and only
     if the completed sets cost at most break-even (k - 1 each) + ARB_REPAIR_SLACK at what the books offer now;
-    otherwise wait for a better book. After: sell each leg's excess over the shortest into what its book bids."""
+    otherwise wait for a better book. After: sell each leg's excess over the shortest into what its book bids, no
+    more than UNWIND_SLIP under the best bid (a thin book is not swept: the rest is sold over the next cycles)."""
     by_ex = _no_legs(race, holdings)
     qty = {l.exchange_id: int(by_ex[l.exchange_id].qty) if l.exchange_id in by_ex else 0 for l in race.legs}
     top, low = max(qty.values()), min(qty.values())
@@ -118,7 +121,8 @@ def repair_intents(race: Race, holdings: List[Holding], books: Mapping[str, Book
         excess = qty[l.exchange_id] - low
         if excess < 1:
             continue
-        got, _, worst = _take(books[l.exchange_id].ladder("no", "sell"), excess)
+        ladder = books[l.exchange_id].ladder("no", "sell")
+        got, _, worst = _take(ladder, excess, ladder[0].price - UNWIND_SLIP if ladder else 1.0)
         if got >= 1:
             out.append(Intent("arb", race.key, l.exchange_id, "no", "sell", got, worst, UNWIND,
                               group=f"unwind:{race.key}"))

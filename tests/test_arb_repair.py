@@ -76,3 +76,12 @@ def test_repairs_pass_risk_even_when_paused_but_unwinds_are_ordinary_exits():
 def test_no_book_no_repair(give_up):
     held = [no_leg("od", 100, 0.48), no_leg("or", 60, 0.50)]
     assert arb.repair_intents(RACE, held, {"od": book("od", 0.52)}, CFG, give_up) == []
+
+
+def test_the_excess_is_sold_only_near_the_top_of_the_book():
+    held = [no_leg("od", 300, 0.48), no_leg("or", 100, 0.50)]
+    books = {"od": Book("od", (Level(0.52, 1000),), (Level(0.55, 20), Level(0.555, 30), Level(0.95, 1000))),
+             "or": book("or", 0.50, yes_ask=0.53)}
+    out = arb.repair_intents(RACE, held, books, CFG, give_up=True)
+    # NO bids 0.45 x20, 0.445 x30, then 0.05: only what is within a cent of the top is sold now
+    assert [(i.exchange_id, i.qty) for i in out] == [("od", 50)] and out[0].limit == pytest.approx(0.445)
