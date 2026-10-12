@@ -47,6 +47,9 @@ class Settings:
     daily_loss_frac: float = 0.03
     min_order_qty: int = 25
     paper_start_cash: float = 100_000.0
+    # live trading: orders take what the book shows; a remainder rests LIVE_ORDER_EXPIRY_S, then expires
+    live_order_expiry_s: float = 15.0
+    max_orders_per_tick: int = 5  # order requests per cycle (the account allows 30 writes a minute)
     # arbitrage (NO baskets)
     arb_min_profit: float = 0.005
     arb_max_sets: int = 2000
@@ -121,7 +124,8 @@ def _validate(s: Settings) -> None:
 
     positive = ("read_budget", "write_budget", "sig_poll_s", "ref_poll_s", "ref_max_age_s", "min_order_qty",
                 "paper_start_cash", "arb_max_sets", "kalshi_min_oi", "poly_min_depth", "catalog_refresh_s",
-                "fair_outage_alert_s", "conv_max_hold_h", "arb_min_profit", "conv_min_edge", "conv_stop")
+                "fair_outage_alert_s", "conv_max_hold_h", "arb_min_profit", "conv_min_edge", "conv_stop",
+                "live_order_expiry_s", "max_orders_per_tick")
     non_negative = ("conv_exit_band", "conv_unc_mult", "cash_floor", "max_books_per_tick", "conv_stop_cooldown_h")
     fractions = ("race_cap_frac", "arb_cap_frac", "net_cap_frac", "daily_loss_frac", "arb_depth_frac",
                  "arb_capital_bound_frac", "arb_early_share", "conv_kelly", "conv_take_half_at", "conv_depth_frac",
@@ -143,5 +147,8 @@ def _validate(s: Settings) -> None:
             raise ConfigError(f"{name.upper()} must be between 0 and 1, not {v!r}")
 
     # Budget ceiling checks (account per-minute limits)
+    if s.max_orders_per_tick * 60 / s.sig_poll_s > s.write_budget:
+        raise ConfigError(f"MAX_ORDERS_PER_TICK={s.max_orders_per_tick} every {s.sig_poll_s:g} s exceeds "
+                          f"WRITE_BUDGET={s.write_budget} a minute")
     if s.read_budget > 100 or s.write_budget > 30:
         raise ConfigError(f"READ_BUDGET must be <= 100 and WRITE_BUDGET <= 30 (the account's per-minute limits), not {s.read_budget}/{s.write_budget}")
