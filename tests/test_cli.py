@@ -21,11 +21,6 @@ def cfg(tmp_path, **kw):
                    db_path=tmp_path / "db.sqlite", mapping_path=tmp_path / "mapping.csv", **kw)
 
 
-def test_run_refuses_live(tmp_path, capsys):
-    assert cli.cmd_run(cfg(tmp_path, stage="live10")) == 2
-    assert "not built yet" in capsys.readouterr().out
-
-
 def test_report(tmp_path, capsys):
     c = cfg(tmp_path)
     led = Ledger(Store(c.db_path), "paper", c.paper_start_cash)

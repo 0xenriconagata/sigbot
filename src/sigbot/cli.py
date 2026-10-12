@@ -4,8 +4,9 @@
                       and settlement values, one order book and the Smart Score as the API returns them
   sigbot map          find each race on Kalshi + Polymarket, save data/mapping.csv; show where they disagree
   sigbot verify-map   compare our Senate fair values with DeFi Rate's table
-  sigbot run          the 24/7 loop (practice mode until live trading is added)
-  sigbot report       practice results: cash, positions, contested fills, uncontested simulated P&L
+  sigbot run          the 24/7 loop: practice (STAGE=paper) or live (live10 / live40 / live80, each through its gate)
+  sigbot gate         is the next stage open? (the evidence the gate reads, check by check)
+  sigbot report       practice results (contested fills, uncontested simulated P&L), then live results
   sigbot analyze      from the recorded quotes: how often and how fast tournament prices close gaps to real money
 
 `check`, `map`, `report` and `analyze` share the account's read budget with a running `sigbot run`
@@ -19,25 +20,29 @@ import signal
 import sys
 import threading
 import time
-from collections import Counter, defaultdict
+from collections import Counter
+from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Dict, List, Optional
 
 import httpx
 
-from . import analyze
+from . import analyze, gate
 from .catalog import Catalog, office
 from .config import ConfigError, Settings, load_settings
 from .engine import Engine
 from .fair import fair_value, source_probs
 from .ledger import Ledger
+from .live import LiveExecutor
 from .notify import CommandListener, Control, Telegram
 from .paper import PaperExecutor
+from .reconcile import Reconciler
 from .refs.defirate import senate_dem_chances
 from .refs.kalshi import KalshiClient
 from .refs.mapping import by_race, discover_kalshi, discover_poly, load_mapping, merge, save_mapping
 from .refs.polymarket import PolyClient
+from .report import live_results, practice_results
 from .sig.api import SigApi
 from .sig.client import SigClient, SigError
 from .store import Store
@@ -162,19 +167,56 @@ def cmd_verify(cfg: Settings) -> int:
     return 1 if bad else 0
 
 
+def _legs(catalog: Catalog) -> Dict[str, Dict[str, str]]:
+    return {race: {l.party: l.exchange_id for l in r.legs} for race, r in catalog.races.items()}
+
+
+def _gate(stage: str, cfg: Settings, store: Store, mapping, api: SigApi) -> gate.Gate:
+    share = lambda: analyze.share_by_tournament(  # noqa: E731  (read only by the live40 gate: costs reads)
+        analyze.collect(store, mapping, _legs(Catalog.build(api.markets())), cfg))
+    return gate.check(stage, store, cfg, time.time(), share)
+
+
+def open_stage(cfg: Settings, store: Store, mapping, api: SigApi) -> bool:
+    """A live stage starts through its gate, checked the first time only (FORCE_STAGE=1 overrides a closed one)."""
+    if not cfg.live or gate.entered(store, cfg.stage) is not None:
+        return True
+    g = _gate(cfg.stage, cfg, store, mapping, api)
+    print(g.text())
+    if not g.ok and not cfg.force_stage:
+        print(f"{cfg.stage} is not open yet: keep STAGE at the stage you are in, or set FORCE_STAGE=1 to start it "
+              "anyway.")
+        return False
+    gate.enter(store, cfg.stage, time.time())
+    return True
+
+
 def cmd_run(cfg: Settings) -> int:
-    if cfg.live:
-        print("Live trading is not built yet: set STAGE=paper.")
-        return 2
     mapping = by_race(_mapping(cfg))  # a bad mapping.csv fails before any network call
-    setup_logging(cfg.log_path)
-    api = make_api(cfg)
-    catalog = Catalog.build(api.markets())
     store = Store(cfg.db_path)
-    ledger = Ledger(store, "paper", cfg.paper_start_cash)
-    telegram, control = Telegram(cfg.telegram_token, cfg.telegram_chat_id), Control()
+    api = make_api(cfg)
+    if not open_stage(cfg, store, mapping, api):
+        return 2  # a configuration matter: systemd does not restart it
+    setup_logging(cfg.log_path)
+    catalog = Catalog.build(api.markets())
+    telegram, control = Telegram(cfg.telegram_token, cfg.telegram_chat_id), Control(store)
+    reconciler = None
+    if cfg.live:
+        try:
+            api.cancel_all()  # also proves the key may trade: a read-only key stops here, not in a restart loop
+        except SigError as e:
+            if e.status in (401, 403):
+                print(f"Live trading needs an API key with the trade scope: {e}")
+                return 2
+            raise
+        ledger = Ledger(store, "live", api.balance())
+        executor = LiveExecutor(api, ledger, cfg)
+        reconciler = Reconciler(api, ledger, executor)
+    else:
+        ledger = Ledger(store, "paper", cfg.paper_start_cash)
+        executor = PaperExecutor(ledger)
     engine = Engine(cfg, api, catalog, mapping, KalshiClient(), PolyClient(),
-                    store, ledger, PaperExecutor(ledger), telegram, control)
+                    store, ledger, executor, telegram, control, reconciler=reconciler)
     CommandListener(telegram, control, engine.status_text).start()
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
@@ -185,76 +227,71 @@ def cmd_run(cfg: Settings) -> int:
     return 0
 
 
+def _holding_lines(holdings) -> List[str]:
+    return [f"  {h.strategy:4} {h.race:10} ex {h.exchange_id:>6} {h.side.upper():3} {h.qty:>8.0f} @ {h.avg:.3f}"
+            f"{' (half taken)' if h.half_taken else ''}" for h in sorted(holdings, key=lambda h: h.key)]
+
+
 def cmd_report(cfg: Settings) -> int:
-    """Practice results. Only uncontested profit counts towards going live (spec §4): a realized sale is contested
-    when it, or any buy since its holding was last opened, was checked contested; a held basket is contested when
-    any of its legs' buys since then was."""
+    """Practice results, then live results once live trading has begun (see report.py)."""
     store = Store(cfg.db_path)  # read only: no Ledger here, its constructor would seed the cash row
-    cash = store.get_cash("paper")
-    holdings = store.load_holdings("paper")
-    replay = Ledger(Store(":memory:"), "paper", cfg.paper_start_cash)
-    checked_contested = store.contested_fills()
-    realized, counts = defaultdict(float), Counter()
-    trips = {False: 0.0, True: 0.0}  # realized round trips: uncontested, contested
-    tainted: Dict[tuple, bool] = {}  # holding → a buy since it was last opened was checked contested
-    for f in store.fills("paper"):
-        key = (f.strategy, f.race, f.exchange_id, f.side)
-        hit = (f.ts, f.exchange_id, f.side, f.action) in checked_contested
-        if f.action == "buy":
-            tainted[key] = (key in replay.holdings and tainted.get(key, False)) or hit
-        profit = replay.apply(f)
-        realized[f.strategy] += profit
-        if f.action == "sell":
-            trips[tainted.get(key, False) or hit] += profit
-        counts[f.reason] += 1
-    baskets: Dict[str, list] = defaultdict(list)
-    for h in replay.snapshot():
-        if h.strategy == "arb":
-            baskets[h.race].append(h)
-    locked = {False: 0.0, True: 0.0}
-    basket_lines = []
-    for race, legs in sorted(baskets.items()):
-        sets = min(h.qty for h in legs)
-        profit = sets * (len(legs) - 1) - sum(h.cost for h in legs)  # NO on every leg pays legs − 1 per set
-        bad = any(tainted.get(h.key, False) for h in legs)
-        locked[bad] += profit
-        basket_lines.append(f"  {race}: {sets:.0f} sets, {profit:+,.0f} locked{' (contested)' if bad else ''}")
-    eq = store.latest_equity("paper")
-    print(f"Practice cash {cfg.paper_start_cash if cash is None else cash:,.0f} | at work "
-          f"{sum(h.cost for h in holdings):,.0f}" + (f" | last equity {eq[2]:,.0f}" if eq else ""))
-    print("Realized profit: " + (", ".join(f"{s} {v:+,.0f}" for s, v in sorted(realized.items())) or "none yet"))
-    print(f"Realized round trips: uncontested {trips[False]:+,.0f}, contested {trips[True]:+,.0f}")
-    if basket_lines:
-        print(f"Locked basket profit: uncontested {locked[False]:+,.0f}, contested {locked[True]:+,.0f}")
-        print("\n".join(basket_lines))
+    r = practice_results(store, cfg)
+    print(f"Practice cash {r.cash:,.0f} | at work {sum(h.cost for h in r.holdings):,.0f}"
+          + (f" | last equity {r.last_equity:,.0f}" if r.last_equity is not None else ""))
+    print("Realized profit: " + (", ".join(f"{s} {v:+,.0f}" for s, v in sorted(r.realized.items())) or "none yet"))
+    print(f"Realized round trips: uncontested {r.trips[False]:+,.0f}, contested {r.trips[True]:+,.0f}")
+    if r.basket_lines:
+        print(f"Locked basket profit: uncontested {r.locked[False]:+,.0f}, contested {r.locked[True]:+,.0f}")
+        print("\n".join(r.basket_lines))
     else:
         print("Locked basket profit: no baskets held")
-    print("Fills: " + (", ".join(f"{r} {n}" for r, n in sorted(counts.items())) or "none yet"))
-    contested, checked = store.paper_checks()
-    if checked:
-        print(f"Contested fills: {contested} of {checked} ({contested / checked:.0%}): a fill is contested when its "
-              f"average price is no longer at the top of the book one cycle later; practice profit on those is "
-              f"optimistic")
+    print("Fills: " + (", ".join(f"{k} {n}" for k, n in sorted(r.counts.items())) or "none yet"))
+    if r.checked:
+        print(f"Contested fills: {r.contested} of {r.checked} ({r.contested / r.checked:.0%}): a fill is contested "
+              f"when its average price is no longer at the top of the book one cycle later; practice profit on those "
+              f"is optimistic")
     else:
         print("Contested fills: none checked yet")
-    for h in sorted(holdings, key=lambda h: h.key):
-        print(f"  {h.strategy:4} {h.race:10} ex {h.exchange_id:>6} {h.side.upper():3} {h.qty:>8.0f} @ {h.avg:.3f}"
-              f"{' (half taken)' if h.half_taken else ''}")
-    print(f"Uncontested simulated P&L: {trips[False] + locked[False]:+,.0f}")
+    for line in _holding_lines(r.holdings):
+        print(line)
+    print(f"Uncontested simulated P&L: {r.uncontested_pnl:+,.0f}")
+    lv = live_results(store)
+    if lv.active:
+        since = datetime.fromtimestamp(lv.started, timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if lv.started else "?"
+        print(f"\nLive trading since {since}")
+        if lv.first_equity is not None and lv.last_equity is not None:
+            print(f"Live equity {lv.last_equity:,.0f} (began at {lv.first_equity:,.0f}: "
+                  f"{lv.last_equity - lv.first_equity:+,.0f}) | cash {lv.cash or 0:,.0f} | at work "
+                  f"{sum(h.cost for h in lv.holdings):,.0f}")
+        print("Live realized profit: " + (", ".join(f"{s} {v:+,.0f}" for s, v in sorted(lv.realized.items()))
+                                          or "none yet"))
+        print("Live fills: " + (", ".join(f"{k} {n}" for k, n in sorted(lv.counts.items())) or "none yet"))
+        print(f"Error events since live trading began: {lv.errors}")
+        for line in _holding_lines(lv.holdings):
+            print(line)
+    return 0
+
+
+def cmd_gate(cfg: Settings) -> int:
+    """The gate of the stage that comes next: STAGE itself until it has run, then the one after it."""
+    store = Store(cfg.db_path)
+    stage = cfg.stage if cfg.live and gate.entered(store, cfg.stage) is None else gate.NEXT.get(cfg.stage)
+    if stage is None:
+        print("live80 is the last stage.")
+        return 0
+    print(_gate(stage, cfg, store, by_race(_mapping(cfg)), make_api(cfg)).text())
     return 0
 
 
 def cmd_analyze(cfg: Settings) -> int:
     store = Store(cfg.db_path)
     mapping = by_race(_mapping(cfg))
-    catalog = Catalog.build(make_api(cfg).markets())
-    legs = {race: {l.party: l.exchange_id for l in r.legs} for race, r in catalog.races.items()}
-    print(analyze.run(store, mapping, legs, cfg))
+    print(analyze.run(store, mapping, _legs(Catalog.build(make_api(cfg).markets())), cfg))
     return 0
 
 
-COMMANDS = {"check": cmd_check, "map": cmd_map, "verify-map": cmd_verify, "run": cmd_run, "report": cmd_report,
-            "analyze": cmd_analyze}
+COMMANDS = {"check": cmd_check, "map": cmd_map, "verify-map": cmd_verify, "run": cmd_run, "gate": cmd_gate,
+            "report": cmd_report, "analyze": cmd_analyze}
 
 
 def main(argv: Optional[List[str]] = None) -> int:

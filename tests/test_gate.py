@@ -1,0 +1,132 @@
+from dataclasses import replace
+from datetime import datetime, timezone
+
+import pytest
+
+from sigbot import cli, gate
+from sigbot.config import ConfigError, load_settings
+from sigbot.ledger import Ledger
+from sigbot.ledger_types import Fill
+from sigbot.store import Store
+
+DAY = 86_400.0
+T0 = datetime(2026, 10, 12, tzinfo=timezone.utc).timestamp()
+
+
+def cfg(tmp_path, **kw):
+    return replace(load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "midterms"}),
+                   db_path=tmp_path / "db.sqlite", mapping_path=tmp_path / "mapping.csv", **kw)
+
+
+def practise(store, days, profit=True):
+    """Practice heartbeats over `days`, and one round trip that made (or lost) money."""
+    store.record_equity(T0, "paper", 100_000.0, 0.0)
+    store.record_equity(T0 + days * DAY, "paper", 100_000.0, 0.0)
+    led = Ledger(store, "paper", 100_000.0)
+    led.apply(Fill(T0 + 60, "paper", "conv", "S-TX", "d", "yes", "buy", 1000, 0.58, "conv-entry"))
+    led.apply(Fill(T0 + 120, "paper", "conv", "S-TX", "d", "yes", "sell", 1000, 0.62 if profit else 0.55,
+                   "conv-exit"))
+
+
+def live(store, stage, began, days, start_equity, end_equity):
+    store.set_kv(f"stage:entered:{stage}", repr(began))
+    store.record_equity(began + 300, "live", start_equity, 0.0)
+    store.record_equity(began + days * DAY, "live", end_equity, 0.0)
+
+
+def test_live10_opens_after_two_days_of_profitable_clean_practice(tmp_path):
+    c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
+    practise(store, 1.5)
+    g = gate.check("live10", store, c, T0 + 1.5 * DAY)
+    assert not g.ok and "1.5 days of practice" in g.text()
+    g = gate.check("live10", store, c, T0 + 2.1 * DAY)
+    assert g.ok and "uncontested simulated P&L +40" in g.text()
+
+
+def test_live10_stays_closed_after_a_practice_loss_or_an_error(tmp_path):
+    c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
+    practise(store, 3, profit=False)
+    assert not gate.check("live10", store, c, T0 + 3 * DAY).ok
+    c2, store2 = cfg(tmp_path / "b"), Store(tmp_path / "b" / "db.sqlite")
+    practise(store2, 3)
+    store2.record_event(T0 + DAY, "warning", "cycle-error", "503")  # warnings do not close a gate
+    assert gate.check("live10", store2, c2, T0 + 3 * DAY).ok
+    store2.record_event(T0 + DAY, "error", "crash", "RuntimeError: bug")
+    g = gate.check("live10", store2, c2, T0 + 3 * DAY)
+    assert [ok for ok, _ in g.checks] == [True, True, False] and "1: crash" in g.text()
+
+
+def test_live40_needs_three_clean_profitable_live10_days_and_the_gap_study(tmp_path):
+    c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
+    assert "live10 has never run" in gate.check("live40", store, c, T0).text()
+    live(store, "live10", T0, 3.2, 99_500.0, 99_800.0)
+    now = T0 + 3.2 * DAY
+    assert not gate.check("live40", store, c, now).ok  # no closed gap episodes: the study says nothing yet
+    assert not gate.check("live40", store, c, now, lambda: 0.3).ok
+    g = gate.check("live40", store, c, now, lambda: 0.65)
+    assert g.ok and "+300" in g.text() and "65%" in g.text()
+    store.record_event(T0 + DAY, "error", "unhedged-basket", "S-OH")
+    assert not gate.check("live40", store, c, now, lambda: 0.65).ok
+
+
+def test_live40_stays_closed_while_live_pnl_is_negative(tmp_path):
+    c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
+    live(store, "live10", T0, 4, 99_500.0, 99_400.0)
+    assert not gate.check("live40", store, c, T0 + 4 * DAY, lambda: 0.9).ok
+
+
+def test_live80_waits_for_election_week(tmp_path):
+    c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
+    live(store, "live40", T0 + 6 * DAY, 3.5, 99_800.0, 100_900.0)
+    assert not gate.check("live80", store, c, T0 + 9.5 * DAY).ok  # Oct 21: not yet
+    assert gate.check("live80", store, c, datetime(2026, 11, 1, 1, tzinfo=timezone.utc).timestamp()).ok
+
+
+def test_run_refuses_a_live_stage_whose_gate_is_closed_before_any_network_call(tmp_path, capsys):
+    assert cli.cmd_run(cfg(tmp_path, stage="live10")) == 2
+    out = capsys.readouterr().out
+    assert "Gate for live10: CLOSED" in out and "FORCE_STAGE=1" in out
+
+
+def test_a_stage_is_entered_once_and_force_stage_overrides_a_closed_gate(tmp_path, capsys):
+    store = Store(tmp_path / "db.sqlite")
+    assert cli.open_stage(cfg(tmp_path, stage="live10", force_stage=1), store, {}, None) is True
+    assert gate.entered(store, "live10") is not None
+    capsys.readouterr()
+    assert cli.open_stage(cfg(tmp_path, stage="live10"), store, {}, None) is True  # entered: never asked again
+    assert capsys.readouterr().out == ""
+
+
+def test_paper_needs_no_gate(tmp_path):
+    assert cli.open_stage(cfg(tmp_path), Store(tmp_path / "db.sqlite"), {}, None) is True
+
+
+def test_gate_command_shows_the_next_stage(tmp_path, capsys):
+    c = cfg(tmp_path)
+    practise(Store(c.db_path), 2.5)
+    assert cli.cmd_gate(c) == 0
+    assert "Gate for live10" in capsys.readouterr().out
+    assert cli.cmd_gate(cfg(tmp_path, stage="live80")) == 0
+    assert "Gate for live80" in capsys.readouterr().out
+    Store(c.db_path).set_kv("stage:entered:live80", "1")
+    assert cli.cmd_gate(cfg(tmp_path, stage="live80")) == 0
+    assert "last stage" in capsys.readouterr().out
+
+
+def test_report_adds_live_results(tmp_path, capsys):
+    c = cfg(tmp_path)
+    store = Store(c.db_path)
+    store.record_equity(T0, "live", 99_500.0, 0.0)
+    store.record_equity(T0 + DAY, "live", 99_400.0, 250.0)
+    led = Ledger(store, "live", 99_500.0)
+    led.apply(Fill(T0 + 60, "live", "conv", "S-TX", "d", "yes", "buy", 500, 0.58, "conv-entry", "o1", 0.625))
+    led.apply(Fill(T0 + 99, "live", "conv", "S-TX", "d", "yes", "sell", 100, 0.60, "conv-half", "o2"))
+    assert cli.cmd_report(c) == 0
+    out = capsys.readouterr().out
+    assert "Live trading since 2026-10-12 00:00 UTC" in out and "Live equity 99,650 (began at 99,500: +150)" in out
+    assert "conv +2" in out and "conv-entry 1" in out and "Error events since live trading began: 0" in out
+
+
+def test_live80_from_must_be_a_date():
+    with pytest.raises(ConfigError):
+        load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "LIVE80_FROM": "election week"})

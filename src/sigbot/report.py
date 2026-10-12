@@ -1,0 +1,99 @@
+"""What `sigbot report` prints, computed from the store (read only), and what the stage gates read.
+
+Practice: only uncontested profit counts towards going live (spec §4). A realized sale is contested when it, or
+any buy since its holding was last opened, was checked contested; a held basket is contested when any of its
+legs' buys since then was. Live: realized profit per strategy and the equity since live trading began.
+"""
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional
+
+from .config import Settings
+from .ledger import Ledger
+from .ledger_types import Holding
+from .store import Store
+
+
+@dataclass
+class PracticeResults:
+    cash: float
+    holdings: List[Holding]
+    last_equity: Optional[float]
+    realized: Dict[str, float]
+    trips: Dict[bool, float]  # realized round trips: uncontested (False), contested (True)
+    locked: Dict[bool, float]  # profit locked in held baskets, split the same way
+    basket_lines: List[str]
+    counts: Counter
+    contested: int
+    checked: int
+
+    @property
+    def uncontested_pnl(self) -> float:
+        return self.trips[False] + self.locked[False]
+
+
+def practice_results(store: Store, cfg: Settings) -> PracticeResults:
+    cash = store.get_cash("paper")
+    replay = Ledger(Store(":memory:"), "paper", cfg.paper_start_cash)  # no Ledger on `store`: it would seed cash
+    checked_contested = store.contested_fills()
+    realized: Dict[str, float] = defaultdict(float)
+    counts: Counter = Counter()
+    trips = {False: 0.0, True: 0.0}
+    tainted: Dict[tuple, bool] = {}  # holding → a buy since it was last opened was checked contested
+    for f in store.fills("paper"):
+        key = (f.strategy, f.race, f.exchange_id, f.side)
+        hit = (f.ts, f.exchange_id, f.side, f.action) in checked_contested
+        if f.action == "buy":
+            tainted[key] = (key in replay.holdings and tainted.get(key, False)) or hit
+        profit = replay.apply(f)
+        realized[f.strategy] += profit
+        if f.action == "sell":
+            trips[tainted.get(key, False) or hit] += profit
+        counts[f.reason] += 1
+    baskets: Dict[str, list] = defaultdict(list)
+    for h in replay.snapshot():
+        if h.strategy == "arb":
+            baskets[h.race].append(h)
+    locked = {False: 0.0, True: 0.0}
+    lines = []
+    for race, legs in sorted(baskets.items()):
+        sets = min(h.qty for h in legs)
+        profit = sets * (len(legs) - 1) - sum(h.cost for h in legs)  # NO on every leg pays legs − 1 per set
+        bad = any(tainted.get(h.key, False) for h in legs)
+        locked[bad] += profit
+        lines.append(f"  {race}: {sets:.0f} sets, {profit:+,.0f} locked{' (contested)' if bad else ''}")
+    eq = store.latest_equity("paper")
+    contested, checked = store.paper_checks()
+    return PracticeResults(cfg.paper_start_cash if cash is None else cash, store.load_holdings("paper"),
+                           eq[2] if eq else None, dict(realized), trips, locked, lines, counts, contested, checked)
+
+
+@dataclass
+class LiveResults:
+    started: Optional[float]  # first live heartbeat
+    first_equity: Optional[float]
+    last_equity: Optional[float]
+    cash: Optional[float]
+    holdings: List[Holding]
+    realized: Dict[str, float] = field(default_factory=dict)
+    counts: Counter = field(default_factory=Counter)
+    errors: int = 0
+
+    @property
+    def active(self) -> bool:
+        return self.started is not None or bool(self.counts) or bool(self.holdings)
+
+
+def live_results(store: Store) -> LiveResults:
+    first, last = store.first_equity("live"), store.latest_equity("live")
+    replay = Ledger(Store(":memory:"), "live", 0.0)
+    realized: Dict[str, float] = defaultdict(float)
+    counts: Counter = Counter()
+    for f in store.fills("live"):
+        realized[f.strategy] += replay.apply(f)
+        counts[f.reason] += 1
+    return LiveResults(first[0] if first else None, first[2] if first else None, last[2] if last else None,
+                       store.get_cash("live"), store.load_holdings("live"), dict(realized), counts,
+                       len(store.events_since(first[0], "error")) if first else 0)

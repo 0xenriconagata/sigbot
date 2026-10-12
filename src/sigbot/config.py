@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import MISSING, dataclass, field, fields
+from datetime import date
 from pathlib import Path
 from typing import Mapping, Optional
 
@@ -23,6 +24,8 @@ class Settings:
     tournament_slug: str
     sig_base_url: str = "https://www.thesuper.market/api/v1"
     stage: str = "paper"
+    force_stage: int = 0  # 1 starts a live stage whose gate is closed (see gate.py): the owner's call
+    live80_from: str = "2026-11-01"  # live80 is for election week
     # API budget per minute (the account limit is 100 reads + 30 writes, shared by all keys)
     read_budget: int = 80
     write_budget: int = 25
@@ -132,7 +135,8 @@ def _validate(s: Settings) -> None:
                 "paper_start_cash", "arb_max_sets", "kalshi_min_oi", "poly_min_depth", "catalog_refresh_s",
                 "fair_outage_alert_s", "conv_max_hold_h", "arb_min_profit", "conv_min_edge", "conv_stop",
                 "live_order_expiry_s", "max_orders_per_tick", "arb_repair_s", "reconcile_s", "conv_stop_confirm_s")
-    non_negative = ("conv_exit_band", "conv_unc_mult", "cash_floor", "max_books_per_tick", "conv_stop_cooldown_h")
+    non_negative = ("conv_exit_band", "conv_unc_mult", "cash_floor", "max_books_per_tick", "conv_stop_cooldown_h",
+                    "force_stage")
     fractions = ("race_cap_frac", "arb_cap_frac", "net_cap_frac", "daily_loss_frac", "arb_depth_frac",
                  "arb_capital_bound_frac", "arb_early_share", "conv_kelly", "conv_take_half_at", "conv_depth_frac",
                  "conv_price_stop", "ref_max_spread", "ref_max_other", "ref_max_disagree", "arb_repair_slack")
@@ -153,6 +157,10 @@ def _validate(s: Settings) -> None:
             raise ConfigError(f"{name.upper()} must be between 0 and 1, not {v!r}")
 
     # Budget ceiling checks (account per-minute limits)
+    try:
+        date.fromisoformat(s.live80_from)
+    except ValueError as e:
+        raise ConfigError(f"LIVE80_FROM must be a date like 2026-11-01, not {s.live80_from!r}") from e
     if s.max_orders_per_tick * 60 / s.sig_poll_s > s.write_budget:
         raise ConfigError(f"MAX_ORDERS_PER_TICK={s.max_orders_per_tick} every {s.sig_poll_s:g} s exceeds "
                           f"WRITE_BUDGET={s.write_budget} a minute")

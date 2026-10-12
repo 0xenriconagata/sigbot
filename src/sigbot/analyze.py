@@ -113,7 +113,17 @@ def summary(eps: List[Episode]) -> str:
     return "\n".join(lines)
 
 
+def share_by_tournament(eps: List[Episode]) -> Optional[float]:
+    """Of the gaps that closed, the average share the tournament's price did (None: none closed yet)."""
+    via = [e.by_sig for e in eps if e.closed_after_h is not None and e.by_sig is not None]
+    return statistics.mean(via) if via else None
+
+
 def run(store, mapping: Dict[str, list], catalog_legs: Dict[str, Dict[str, str]], cfg: Settings) -> str:
+    return summary(collect(store, mapping, catalog_legs, cfg))
+
+
+def collect(store, mapping: Dict[str, list], catalog_legs: Dict[str, Dict[str, str]], cfg: Settings) -> List[Episode]:
     """mapping: race → [MapRow]; catalog_legs: race → {party: exchange_id}. One series in memory at a time."""
     end_ts = store.last_ts()  # the bot was running at least until its last recorded quote or equity heartbeat
     eps: List[Episode] = []
@@ -125,4 +135,4 @@ def run(store, mapping: Dict[str, list], catalog_legs: Dict[str, Dict[str, str]]
             sig, ref = store.sig_series(ex), store.ref_series(row.kalshi)
             if sig and ref:
                 eps += episodes(f"{race}/{row.party}", sig, ref, end_ts, cfg.ref_max_spread)
-    return summary(eps)
+    return eps
