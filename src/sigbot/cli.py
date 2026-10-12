@@ -45,14 +45,11 @@ from .refs.mapping import by_race, discover_kalshi, discover_poly, load_mapping,
 from .refs.polymarket import PolyClient
 from .report import live_results, practice_results
 from .sig.api import SigApi
-from .sig.client import SigClient, SigError
+from .sig.client import KEY_PROBLEMS, SigClient, SigError
 from .store import Store
 
 
 HISTORY_FROM = datetime(2026, 10, 1, tzinfo=timezone.utc).timestamp()  # the tournament began
-# answers to the live start-up's cancel-all that only the owner can fix (a restart would not): exit 2
-KEY_PROBLEMS = {"INSUFFICIENT_SCOPES", "INVALID_API_KEY", "API_KEY_REVOKED", "API_KEY_EXPIRED",
-                "TERMS_NOT_ACKNOWLEDGED", "ACCOUNT_BANNED", "FORBIDDEN"}
 HISTORY_READS_PER_MIN = 20  # a running bot needs about 40 of the account's 100 reads a minute
 
 

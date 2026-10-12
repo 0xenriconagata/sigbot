@@ -25,6 +25,9 @@ MAX_RETRY_AFTER = 300.0
 # Without an idempotency key a failed POST may still have been processed, so only a request the server
 # refused before processing (rate limited) is retried.
 SAFE_WITHOUT_KEY = {"RATE_LIMITED"}
+# Answers only the owner can fix (a new key, the Terms): a restart would not help, so commands stop with exit 2
+KEY_PROBLEMS = {"INSUFFICIENT_SCOPES", "INVALID_API_KEY", "API_KEY_REVOKED", "API_KEY_EXPIRED",
+                "TERMS_NOT_ACKNOWLEDGED", "ACCOUNT_BANNED", "FORBIDDEN"}
 
 
 class SigError(Exception):

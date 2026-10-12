@@ -11,8 +11,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
 
 from .client import SigClient, SigError
-from .models import (TICK, Book, Candle, HeldPosition, MarketInfo, OrderFills, OrderResult, Quote, Tournament, _f,
-                     check_side)
+from .models import (TICK, Book, Candle, HeldPosition, MarketInfo, OrderFills, OrderResult, Quote, RealtimeToken,
+                     Tournament, _f, check_side)
 
 PRICES_CHUNK = 100  # GET /exchanges/prices takes at most 100 ids
 MAX_LEGS = 10  # POST /orders/multi-leg
@@ -120,6 +120,16 @@ class SigApi:
 
     def balance(self) -> float:
         return self.tournament().my_balance
+
+    def realtime_token(self) -> RealtimeToken:
+        """A token for the realtime feed (one write). Safe to repeat: a repeat only mints another token."""
+        d = self.client.post("/realtime/token", {}, retry_safe=True)
+        try:
+            return RealtimeToken.from_json(d)
+        except ValueError:
+            has = sorted(d) if isinstance(d, dict) else type(d).__name__  # names only: the values are secrets
+            raise SigError(0, "BAD_JSON",
+                           f"realtime token reply lacks token, supabaseUrl or anonKey (has {has})") from None
 
     # ---- orders (they need the key's `trade` scope) ----
 

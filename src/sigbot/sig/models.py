@@ -6,8 +6,8 @@ q is the same trade as selling YES at 1 − q, so NO prices are read off the opp
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 TICK = 0.005  # every limit price sits on this tick, between TICK and 1 - TICK
@@ -22,6 +22,32 @@ def _f(x: Any) -> Optional[float]:
     except (TypeError, ValueError):
         return None
     return v if math.isfinite(v) else None
+
+
+Version = Tuple[int, float]  # an engine book version: (sequence, engine clock in epoch seconds)
+
+
+def parse_instant(s: Any) -> Optional[float]:
+    """An ISO-8601 instant ("2026-10-14T21:00:00.000Z") as epoch seconds; no zone means UTC. None if it does not
+    parse."""
+    if not isinstance(s, str) or not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def parse_version(d: Any) -> Optional[Version]:
+    """A book's `asOf` {sequence, at} as a comparable (sequence, at), or None when missing or malformed: a book
+    without a version gives way to any versioned one."""
+    if not isinstance(d, dict):
+        return None
+    seq, at = d.get("sequence"), parse_instant(d.get("at"))
+    if isinstance(seq, bool) or not isinstance(seq, int) or at is None:
+        return None
+    return seq, at
 
 
 def flip(p: float) -> float:
@@ -52,6 +78,7 @@ class Book:
     exchange_id: str
     bids: Tuple[Level, ...]  # YES bids, best (highest) first
     asks: Tuple[Level, ...]  # YES asks, best (lowest) first
+    as_of: Optional[Version] = None  # engine version: realtime pushes and exchange order books carry one
 
     @classmethod
     def from_json(cls, d: Dict[str, Any]) -> "Book":
@@ -59,7 +86,7 @@ class Book:
                       key=lambda l: -l.price)
         asks = sorted((Level(float(l["price"]), float(l["quantity"])) for l in d.get("asks") or []),
                       key=lambda l: l.price)
-        return cls(str(d["exchangeId"]), tuple(bids), tuple(asks))
+        return cls(str(d["exchangeId"]), tuple(bids), tuple(asks), parse_version(d.get("asOf")))
 
     def ladder(self, side: str, action: str) -> List[Level]:
         """Levels a `side`/`action` order trades against, in that side's prices, best first."""
@@ -123,6 +150,23 @@ class Tournament:
     def from_json(cls, d: Dict[str, Any]) -> "Tournament":
         return cls(str(d["id"]), str(d["slug"]), str(d["name"]), str(d.get("status", "")),
                    d.get("endDate"), float(d.get("myBalance") or 0.0), int(d.get("marketCount") or 0))
+
+
+@dataclass(frozen=True)
+class RealtimeToken:
+    """POST /realtime/token: `token` authorizes the private realtime channels for 3 hours; `supabase_url` and
+    `anon_key` open the connection (each reply's values, never stored ones). Neither secret shows in a repr."""
+    token: str = field(repr=False)
+    expires_at: Optional[float]
+    supabase_url: str
+    anon_key: str = field(repr=False)
+
+    @classmethod
+    def from_json(cls, d: Any) -> "RealtimeToken":
+        if not isinstance(d, dict) or not all(isinstance(d.get(k), str) and d[k]
+                                              for k in ("token", "supabaseUrl", "anonKey")):
+            raise ValueError("the reply lacks token, supabaseUrl or anonKey")
+        return cls(d["token"], parse_instant(d.get("expiresAt")), d["supabaseUrl"], d["anonKey"])
 
 
 @dataclass(frozen=True)

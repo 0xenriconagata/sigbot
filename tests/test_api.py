@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime, timezone
 
 import httpx
 import pytest
@@ -6,7 +7,7 @@ import respx
 
 from sigbot.sig.api import SigApi
 from sigbot.sig.client import SigClient, SigError
-from sigbot.sig.models import Book, Level, Quote, _f
+from sigbot.sig.models import Book, Level, Quote, RealtimeToken, _f, parse_instant, parse_version
 
 BASE = "https://api.test/api/v1"
 TOURNAMENT = {"id": "t-1", "slug": "midterms", "name": "Midterms", "status": "active", "endDate": None,
@@ -123,3 +124,48 @@ def test_quotes_skip_malformed_records(caplog):
         q = api().quotes([str(i) for i in range(1, 7)])
     assert set(q) == {"1", "2"} and q["2"].bid is None and q["2"].ask == 0.6
     assert caplog.text.count("price record skipped") == 5
+
+
+def test_a_book_carries_its_engine_version():
+    b = Book.from_json({"exchangeId": 7, "asOf": {"sequence": 812, "at": "2026-10-14T21:00:01.250Z"},
+                        "bids": [{"price": 0.42, "quantity": 5}], "asks": []})
+    at = datetime(2026, 10, 14, 21, 0, 1, 250000, tzinfo=timezone.utc).timestamp()
+    assert b.exchange_id == "7" and b.as_of == (812, at) and b.bids[0] == Level(0.42, 5)
+
+
+def test_a_missing_or_malformed_version_is_none():
+    assert Book.from_json({"exchangeId": "7", "bids": [], "asks": []}).as_of is None
+    for bad in (None, {}, {"sequence": "812", "at": "2026-10-14T21:00:00Z"}, {"sequence": 812, "at": "soon"},
+                {"sequence": True, "at": "2026-10-14T21:00:00Z"}, {"sequence": 812}):
+        assert parse_version(bad) is None
+    assert parse_instant("2026-10-14T21:00:00") == parse_instant("2026-10-14T21:00:00Z")  # no zone means UTC
+    assert parse_instant(None) is None and parse_instant("") is None and parse_instant(5) is None
+
+
+@respx.mock
+def test_realtime_token():
+    route = respx.post(f"{BASE}/realtime/token").mock(return_value=httpx.Response(200, json={
+        "token": "secret-jwt", "expiresAt": "2026-10-14T21:00:00.000Z", "supabaseUrl": "https://rt.test",
+        "anonKey": "anon-jwt", "channels": {"user": "user:p-1"}}))
+    t = api().realtime_token()
+    assert route.call_count == 1 and t.token == "secret-jwt" and t.anon_key == "anon-jwt"
+    assert t.supabase_url == "https://rt.test" and t.expires_at == parse_instant("2026-10-14T21:00:00Z")
+    assert "secret-jwt" not in repr(t) and "anon-jwt" not in repr(t)
+
+
+@respx.mock
+def test_a_token_reply_without_a_token_raises_without_quoting_it():
+    respx.post(f"{BASE}/realtime/token").mock(return_value=httpx.Response(200, json={
+        "token": "", "expiresAt": None, "supabaseUrl": "https://rt.test", "anonKey": "anon-jwt"}))
+    with pytest.raises(SigError) as e:
+        api().realtime_token()
+    assert e.value.code == "BAD_JSON" and "anonKey" in str(e.value) and "anon-jwt" not in str(e.value)
+
+
+@respx.mock
+def test_a_passing_failure_of_the_token_request_is_retried():
+    route = respx.post(f"{BASE}/realtime/token").mock(side_effect=[
+        httpx.Response(503, json={"error": {"code": "SERVICE_UNAVAILABLE", "message": "busy"}}),
+        httpx.Response(200, json={"token": "t", "expiresAt": None, "supabaseUrl": "https://rt.test",
+                                  "anonKey": "a"})])
+    assert api().realtime_token().token == "t" and route.call_count == 2  # a repeat only mints another token

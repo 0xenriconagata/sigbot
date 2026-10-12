@@ -2,7 +2,7 @@ import httpx
 import pytest
 import respx
 
-from sigbot.sig.client import SigClient, SigError
+from sigbot.sig.client import KEY_PROBLEMS, SigClient, SigError
 from sigbot.sig.ratelimit import TokenBucket
 
 BASE = "https://api.test/api/v1"
@@ -207,3 +207,8 @@ def test_retry_after_zero_is_honoured_and_huge_values_are_clamped():
     t = FakeTime()
     assert make_client(t).get("/x") == {"ok": 1}
     assert t.slept == [0.0, 300.0]
+
+
+def test_key_problems_are_shared_by_the_commands():
+    from sigbot import cli
+    assert cli.KEY_PROBLEMS is KEY_PROBLEMS and {"API_KEY_REVOKED", "INSUFFICIENT_SCOPES"} <= KEY_PROBLEMS
