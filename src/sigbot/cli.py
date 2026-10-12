@@ -8,6 +8,7 @@
   sigbot gate         is the next stage open? (the evidence the gate reads, check by check)
   sigbot report       practice results (contested fills, uncontested simulated P&L), then live results
   sigbot analyze      from the recorded quotes: how often and how fast tournament prices close gaps to real money
+  sigbot history      the same study on hourly history since Oct 1 (tournament trades against Kalshi), ~10 minutes
 
 `check`, `map`, `report` and `analyze` share the account's read budget with a running `sigbot run`
 (100 reads a minute for every key); run them sparingly while the bot is live.
@@ -28,7 +29,7 @@ from typing import Dict, List, Optional
 
 import httpx
 
-from . import analyze, gate
+from . import analyze, gate, history
 from .catalog import Catalog, office
 from .config import ConfigError, Settings, load_settings
 from .engine import Engine
@@ -46,6 +47,10 @@ from .report import live_results, practice_results
 from .sig.api import SigApi
 from .sig.client import SigClient, SigError
 from .store import Store
+
+
+HISTORY_FROM = datetime(2026, 10, 1, tzinfo=timezone.utc).timestamp()  # the tournament began
+HISTORY_READS_PER_MIN = 20  # a running bot needs about 40 of the account's 100 reads a minute
 
 
 def setup_logging(path: Path) -> None:
@@ -290,8 +295,21 @@ def cmd_analyze(cfg: Settings) -> int:
     return 0
 
 
+def cmd_history(cfg: Settings) -> int:
+    mapping = by_race(_mapping(cfg))
+    client = SigClient(cfg.sig_api_key, cfg.sig_base_url, HISTORY_READS_PER_MIN, cfg.write_budget)
+    api = SigApi(client, cfg.tournament_slug)
+    legs = _legs(Catalog.build(api.markets()))
+    n = sum(1 for race, rows in mapping.items() for r in rows
+            if r.kalshi and r.status != "off" and legs.get(race, {}).get(r.party))
+    print(f"Reading the history of {n} parties (about {n / HISTORY_READS_PER_MIN:.0f} minutes at "
+          f"{HISTORY_READS_PER_MIN} reads a minute, so a running bot keeps its budget)...")
+    print(history.run(api, KalshiClient(), mapping, legs, cfg, HISTORY_FROM, time.time()))
+    return 0
+
+
 COMMANDS = {"check": cmd_check, "map": cmd_map, "verify-map": cmd_verify, "run": cmd_run, "gate": cmd_gate,
-            "report": cmd_report, "analyze": cmd_analyze}
+            "report": cmd_report, "analyze": cmd_analyze, "history": cmd_history}
 
 
 def main(argv: Optional[List[str]] = None) -> int:
