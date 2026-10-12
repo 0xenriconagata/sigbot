@@ -49,6 +49,7 @@ EQUITY_EVERY = 300.0
 FAIR_LOG_EVERY = 300.0
 REF_RETRY_S = 60.0  # after a reference failure: a source stuck in its retries must not slow every cycle's exits
 CATALOG_SUSPECT_MAX = 4  # a list missing known markets is refused this many refreshes in a row (~1 h), then accepted
+RECONCILE_STALE_N = 5  # live: new entries wait while the positions have gone unread this many RECONCILE_S
 
 
 def utc_day(ts: float) -> str:
@@ -85,6 +86,7 @@ class Engine:
         self.last_tick: Optional[float] = None
         self.loss_stopped = False  # as of the last cycle, for /status
         self._next_reconcile = -math.inf
+        self._reconciled_at: Optional[float] = None  # live: the last time the positions were read and compared
         self._uneven_since: Dict[str, float] = {}  # basket race → when its legs were first seen uneven
         self._unhedged_reported: Set[str] = set()
         self._stop_watch: Dict[tuple, float] = {}  # conv holding → since when its exit price is under the stop
@@ -354,6 +356,7 @@ class Engine:
             log.warning("reconciliation failed: %s", e)
             self.telegram.alert("reconcile-error", f"Positions could not be read (will retry): {e}", every=1800)
             return
+        self._reconciled_at = now
         for note in r.notes:
             self.telegram.send(note)
         if r.refresh_catalog:  # a held position vanished: if its market settled, the refresh pays it out
@@ -364,6 +367,20 @@ class Engine:
             text = "\n".join(r.mismatches)
             self.store.record_event(now, "error", "reconcile-mismatch", text)
             self.telegram.send(f"Positions did not match the books:\n{text}")
+
+    def _unchecked(self, now: float) -> bool:
+        """Live: the books have not been compared with the exchange since start-up, or not for RECONCILE_STALE_N
+        periods. New entries wait: the owner's positions are unknown (their races are not blocked yet) and nothing
+        the bot holds has been checked. Exits and repairs go on."""
+        if self.reconciler is None:
+            return False
+        stale = self.cfg.reconcile_s * RECONCILE_STALE_N
+        if self._reconciled_at is not None and now - self._reconciled_at <= stale:
+            return False
+        since = "since start-up" if self._reconciled_at is None else f"for {(now - self._reconciled_at) / 60:.0f} min"
+        self.telegram.alert("reconcile-stale", f"Positions not read {since}: new entries paused until they can be. "
+                                               "Exits go on.", every=1800)
+        return True
 
     def _problems(self, now: float) -> None:
         problems = getattr(self.executor, "problems", None)
@@ -406,7 +423,7 @@ class Engine:
         risk_equity = self.equity("mid")
         self._roll_day(now, risk_equity)
         state = RiskState(self.ledger.cash, risk_equity, self.day_start_equity or risk_equity,
-                          self.control.paused or self.control.stopped)
+                          self.control.paused or self.control.stopped or self._unchecked(now))
         self.loss_stopped = self.risk.loss_stopped(state)
         approved, notes = self.risk.approve(intents, state)
         fills = self.executor.execute(approved, self.books)

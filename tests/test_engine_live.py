@@ -1,4 +1,5 @@
 import threading
+from dataclasses import replace
 
 import pytest
 
@@ -287,3 +288,41 @@ def test_a_problem_repeating_every_cycle_is_messaged_once_per_five_minutes(world
         now[0] += CFG.sig_poll_s
     assert sum(m.startswith("Order problems") for m in sent) == 1
     assert len(engine.store.events_since(0, "warning")) == 3  # every one is still recorded
+
+
+def test_no_entries_until_the_positions_have_been_read(world):
+    engine, x, ledger, now, sent = world
+    x.pos = {"d": 500}  # the owner's own Texas D shares
+    real = x.positions
+
+    def no_valuation():
+        raise SigError(409, "CONFLICT", "no valuation yet")
+    x.positions = no_valuation
+    run_once(engine)  # the start-up reconciliation fails
+    assert x.sent == [] and ledger.holdings == {}  # nothing is bought while the owner's positions are unknown
+    x.positions = real
+    now[0] += CFG.reconcile_s
+    engine.tick()
+    assert engine.reconciler.external == {"d": 500} and x.sent == []  # Texas is the owner's race: left alone
+
+
+def test_entries_pause_while_the_positions_cannot_be_read(world):
+    engine, x, ledger, now, sent = world
+    set_market(x, "d", 0.55, 0.62)  # no edge yet (no fair-value buy, no basket)
+    engine.tick()
+    real = x.positions
+
+    def down():
+        raise SigError(503, "SERVICE_UNAVAILABLE", "reporting")
+    x.positions = down
+    for _ in range(6):
+        now[0] += CFG.reconcile_s
+        engine.tick()
+    set_market(x, "d", 0.58, 0.585)  # a fair-value buy, but the books have gone unchecked for 6 minutes
+    now[0] += CFG.reconcile_s
+    engine.kalshi.q = {k: replace(q, fetched_at=now[0]) for k, q in engine.kalshi.q.items()}
+    assert engine.tick() == [] and any("new entries paused" in m for m in sent)
+    x.positions = real
+    now[0] += CFG.reconcile_s
+    engine.kalshi.q = {k: replace(q, fetched_at=now[0]) for k, q in engine.kalshi.q.items()}
+    assert [f.reason for f in engine.tick()] == ["conv-entry"]
