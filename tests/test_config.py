@@ -62,3 +62,17 @@ def test_out_of_range_values_rejected(name, value):
 def test_conv_stop_cooldown_defaults_to_12_hours_and_0_disables_it():
     assert load_settings(BASE).conv_stop_cooldown_h == 12.0
     assert load_settings({**BASE, "CONV_STOP_COOLDOWN_H": "0"}).conv_stop_cooldown_h == 0.0
+
+
+def test_feed_settings_and_the_shared_budget():
+    s = load_settings(BASE)
+    assert (s.feed_read_budget, s.feed_write_budget, s.feed_check_s, s.feed_keep_days) == (10, 2, 120.0, 14.0)
+    assert s.feed_db_path == Path("data/feed.db") and s.feed_log_path == Path("data/feed.log")
+    with pytest.raises(ConfigError, match="FEED_READ_BUDGET"):
+        load_settings({**BASE, "FEED_READ_BUDGET": "20"})  # 80 + 20 > 90
+    with pytest.raises(ConfigError, match="FEED_WRITE_BUDGET"):
+        load_settings({**BASE, "FEED_WRITE_BUDGET": "5"})  # 25 + 5 > 28
+    assert load_settings({**BASE, "READ_BUDGET": "60", "FEED_READ_BUDGET": "30"}).feed_read_budget == 30
+    for name in ("FEED_CHECK_S", "FEED_KEEP_DAYS", "FEED_READ_BUDGET"):
+        with pytest.raises(ConfigError, match=name):
+            load_settings({**BASE, name: "0"})

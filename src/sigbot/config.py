@@ -29,6 +29,13 @@ class Settings:
     # API budget per minute (the account limit is 100 reads + 30 writes, shared by all keys)
     read_budget: int = 80
     write_budget: int = 25
+    # the realtime feed recorder (`sigbot feed`, its own service): its share of the account's budget, its files
+    feed_read_budget: int = 10
+    feed_write_budget: int = 2
+    feed_db_path: Path = Path("data/feed.db")
+    feed_log_path: Path = Path("data/feed.log")
+    feed_check_s: float = 120.0  # compare the feed's books with the REST prices this often
+    feed_keep_days: float = 14.0  # recordings older than this are deleted
     db_path: Path = Path("data/sigbot.db")
     mapping_path: Path = Path("data/mapping.csv")
     log_path: Path = Path("data/sigbot.log")
@@ -134,7 +141,8 @@ def _validate(s: Settings) -> None:
     positive = ("read_budget", "write_budget", "sig_poll_s", "ref_poll_s", "ref_max_age_s", "min_order_qty",
                 "paper_start_cash", "arb_max_sets", "kalshi_min_oi", "poly_min_depth", "catalog_refresh_s",
                 "fair_outage_alert_s", "conv_max_hold_h", "arb_min_profit", "conv_min_edge", "conv_stop",
-                "live_order_expiry_s", "max_orders_per_tick", "arb_repair_s", "reconcile_s", "conv_stop_confirm_s")
+                "live_order_expiry_s", "max_orders_per_tick", "arb_repair_s", "reconcile_s", "conv_stop_confirm_s",
+                "feed_read_budget", "feed_write_budget", "feed_check_s", "feed_keep_days")
     non_negative = ("conv_exit_band", "conv_unc_mult", "cash_floor", "max_books_per_tick", "conv_stop_cooldown_h")
     fractions = ("race_cap_frac", "arb_cap_frac", "net_cap_frac", "daily_loss_frac", "arb_depth_frac",
                  "arb_capital_bound_frac", "arb_early_share", "conv_kelly", "conv_take_half_at", "conv_depth_frac",
@@ -168,3 +176,8 @@ def _validate(s: Settings) -> None:
                           f"WRITE_BUDGET={s.write_budget} a minute")
     if s.read_budget > 100 or s.write_budget > 30:
         raise ConfigError(f"READ_BUDGET must be <= 100 and WRITE_BUDGET <= 30 (the account's per-minute limits), not {s.read_budget}/{s.write_budget}")
+    if s.read_budget + s.feed_read_budget > 90 or s.write_budget + s.feed_write_budget > 28:
+        raise ConfigError(f"READ_BUDGET + FEED_READ_BUDGET ({s.read_budget} + {s.feed_read_budget}) must stay within "
+                          f"90 and WRITE_BUDGET + FEED_WRITE_BUDGET ({s.write_budget} + {s.feed_write_budget}) within "
+                          "28: the bot and the feed share the account's 100 reads and 30 writes a minute with your "
+                          "commands")
