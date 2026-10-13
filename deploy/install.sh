@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Install or update sigbot on a fresh Ubuntu 24.04 server. Run as root from the unpacked folder:
 #   tar xzf sigbot.tgz -C /root/sigbot-src && cd /root/sigbot-src && bash deploy/install.sh
-# Two services: sigbot (the trader) and sigbot-feed (the realtime feed recorder; it never trades).
+# Three services: sigbot (the trader), sigbot-feed (the realtime feed recorder) and sigbot-dash (the dashboard,
+# a private page on 127.0.0.1); the last two never trade.
 set -euo pipefail
 umask 022
 
 # This copies the current folder to /opt/sigbot as root: make sure it is the unpacked project.
 cd "$(dirname "$0")/.."
-if [ ! -f pyproject.toml ] || [ ! -f deploy/sigbot.service ] || [ ! -f deploy/sigbot-feed.service ]; then
+if [ ! -f pyproject.toml ] || [ ! -f deploy/sigbot.service ] || [ ! -f deploy/sigbot-feed.service ] || [ ! -f deploy/sigbot-dash.service ]; then
   echo "Run this from the unpacked sigbot folder: bash deploy/install.sh" >&2
   exit 1
 fi
@@ -18,7 +19,7 @@ apt-get -o DPkg::Lock::Timeout=300 install -y -q python3-venv rsync
 timedatectl set-timezone UTC
 
 # An update must not start a service its owner disabled: remember each one's state before touching anything.
-UNITS="sigbot sigbot-feed"
+UNITS="sigbot sigbot-feed sigbot-dash"
 declare -A installed enabled
 for unit in $UNITS; do
   installed[$unit]=0
@@ -42,7 +43,7 @@ chown -R sigbot:sigbot /opt/sigbot/data
 chmod 700 /opt/sigbot/data
 if [ -f /opt/sigbot/.env ]; then chown sigbot:sigbot /opt/sigbot/.env && chmod 600 /opt/sigbot/.env; fi
 
-cp deploy/sigbot.service deploy/sigbot-feed.service /etc/systemd/system/
+cp deploy/sigbot.service deploy/sigbot-feed.service deploy/sigbot-dash.service /etc/systemd/system/
 systemctl daemon-reload
 for unit in $UNITS; do
   if [ "${installed[$unit]}" = 1 ] && [ "${enabled[$unit]}" = 0 ]; then
@@ -63,5 +64,5 @@ for unit in $UNITS; do
 done
 if [ ! -f /opt/sigbot/.env ] || [ ! -f /opt/sigbot/data/mapping.csv ]; then
   echo "Next: create /opt/sigbot/.env, run 'sudo -u sigbot /opt/sigbot/.venv/bin/sigbot map'"
-  echo "from /opt/sigbot, then: systemctl start sigbot sigbot-feed"
+  echo "from /opt/sigbot, then: systemctl start sigbot sigbot-feed sigbot-dash"
 fi

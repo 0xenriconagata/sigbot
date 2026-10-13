@@ -1,0 +1,30 @@
+[Unit]
+Description=sigbot dashboard - a private page on 127.0.0.1 (view only, never trades)
+After=network.target
+
+[Service]
+Type=simple
+User=sigbot
+WorkingDirectory=/opt/sigbot
+ExecStart=/opt/sigbot/.venv/bin/sigbot dash
+Restart=always
+RestartSec=30
+# Exit code 2 is a configuration error (DASH_PORT): restarting cannot fix it, so stay stopped
+RestartPreventExitStatus=2
+Environment=PYTHONUNBUFFERED=1
+# A page must never starve the trader on a small server
+MemoryMax=150M
+CPUQuota=25%
+# It answers the owner's SSH tunnel on this machine and needs nothing else: no internet, even by mistake
+IPAddressDeny=any
+IPAddressAllow=localhost
+# Reads the bot's records (SQLite may add its -wal/-shm files in data/); the same sandbox as the other units
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/sigbot/data
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

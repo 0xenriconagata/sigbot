@@ -35,6 +35,7 @@ cp .env.example .env              # once only (it would overwrite your .env); fi
 .venv/Scripts/sigbot history      # the gap study on hourly history since Oct 1 (about 10 minutes)
 .venv/Scripts/sigbot feed         # the realtime feed recorder (Ctrl+C to stop; on a server it is its own service)
 .venv/Scripts/sigbot feed-report  # what the feed has recorded, and whether it is ready for election night
+.venv/Scripts/sigbot dash         # the dashboard on http://localhost:8080 (Ctrl+C to stop)
 .venv/Scripts/python -m pytest    # tests
 ```
 
@@ -80,15 +81,15 @@ complete Predictions Cup registration (state/territory). `sigbot check` tells yo
    sudo -u sigbot .venv/bin/sigbot check
    sudo -u sigbot .venv/bin/sigbot map
    sudo -u sigbot .venv/bin/sigbot verify-map
-   systemctl start sigbot sigbot-feed && journalctl -u sigbot -f
+   systemctl start sigbot sigbot-feed sigbot-dash && journalctl -u sigbot -f
    ```
    If `verify-map` flags a race, fix its row in `/opt/sigbot/data/mapping.csv` (the right ticker or token with
    `status=manual`, or `status=off` to drop that source) before `systemctl start sigbot`.
-7. Updating later: repeat steps 2–3. The install stops both services (the bot and the feed recorder, see
-   [Realtime feed](#realtime-feed-recording-only)), replaces the code and starts them again; a service you disabled
-   (`systemctl disable sigbot`) stays stopped. Your `.env` and `data/` (databases, mapping, KILL file) are never
-   overwritten. If the install stops with an error, both stay stopped: fix the cause and run it again (or
-   `systemctl start sigbot sigbot-feed`).
+7. Updating later: repeat steps 2–3. The install stops all three services (the bot, the feed recorder and the
+   dashboard, see [Realtime feed](#realtime-feed-recording-only) and [Dashboard](#dashboard-view-only)), replaces
+   the code and starts them again; a service you disabled (`systemctl disable sigbot`) stays stopped. Your `.env` and `data/` (databases, mapping, KILL file) are never
+   overwritten. If the install stops with an error, all three stay stopped: fix the cause and run it again (or
+   `systemctl start sigbot sigbot-feed sigbot-dash`).
 
 ### Day to day on the server
 
@@ -103,6 +104,7 @@ cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot analyze
 cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot gate
 systemctl status sigbot-feed --no-pager    # the feed recorder running?
 cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot feed-report
+systemctl status sigbot-dash --no-pager    # the dashboard running?
 du -sh /opt/sigbot/data; df -h /           # disk used by the database and logs; space left on the disk
 ```
 
@@ -159,6 +161,29 @@ feed has been, and whether it is ready for election night.
 - Recordings older than 14 days are deleted (`FEED_KEEP_DAYS`). With less than 2 GB free on the disk it stops
   recording books and trades.
 - To do without it: `systemctl disable --now sigbot-feed`. The bot runs the same without it.
+
+## Dashboard (view only)
+
+A third service, `sigbot-dash`, serves a private page with what the bot is doing: its state, account value,
+positions, trades and results, for practice and live separately. While the page is open it updates itself within
+about 2 seconds of anything the bot records. It only reads the bot's records: it cannot change, slow or stop the
+trader, and it makes no API calls.
+
+It listens on the server itself only (127.0.0.1:8080), so nothing is open to the internet. To look at it from your
+PC, open a tunnel in a terminal and leave that window open while you use the page:
+
+```bash
+ssh -N -L 8080:127.0.0.1:8080 root@SERVER
+```
+
+then open http://localhost:8080 in your browser. Ctrl+C in the terminal closes the tunnel. If port 8080 is taken on
+your PC, change the first number (`-L 8081:127.0.0.1:8080`, then http://localhost:8081).
+
+- To see it on your PC without the bot: `.venv/Scripts/python tests/dash_demo.py`, then http://localhost:8765
+  (made-up records).
+- `DASH_PORT` changes the server's port (1024–65535). The dashboard checks it when it starts, so it never stops the
+  bot; a bad value stops the dashboard (exit code 2).
+- To do without it: `systemctl disable --now sigbot-dash`. The bot runs the same without it.
 
 ## Telegram (alerts + remote control)
 
