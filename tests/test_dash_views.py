@@ -1,13 +1,17 @@
+import json
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
 
 from sigbot.config import load_settings
 from sigbot.dash import views
+from sigbot.feed.store import FeedStore
 from sigbot.ledger import Ledger
 from sigbot.ledger_types import Fill
 from sigbot.report import live_pnl, practice_results
-from sigbot.store import Store
+from sigbot.sig.models import Quote
+from sigbot.store import Store, connect_read_only
 
 CFG = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t"})
 DAY1 = datetime(2026, 10, 12, tzinfo=timezone.utc).timestamp()
@@ -104,3 +108,168 @@ def test_a_failing_section_gives_its_kind_only():
 
     assert views.section(boom) == {"error": "RuntimeError"}
     assert views.section(lambda x: x + 1, 1) == 2
+
+
+@pytest.mark.parametrize("age, state", [(59, "running"), (60, "running"), (61, "late"), (300, "late"),
+                                        (301, "stopped")])
+def test_the_bots_state_follows_its_last_cycle(age, state):
+    store, _ = book()
+    store.set_kv("status:paper", json.dumps({"ts": DAY1 - age, "stage": "paper", "loss_stopped": False}))
+    s = views.status(store, CFG, DAY1)
+    assert s["state"] == state and s["last_cycle"] == DAY1 - age and (s["running_s"], s["stopped_s"]) == (60, 300)
+
+
+def test_no_cycle_recorded_is_stopped_and_flags_come_from_the_controls(tmp_path):
+    store, _ = book()
+    store.set_kv("status:paper", "{not json")
+    store.set_kv("control:paused", "1")
+    (tmp_path / "KILL").write_text("")
+    s = views.status(store, replace(CFG, kill_file=tmp_path / "KILL"), DAY1)
+    assert (s["state"], s["last_cycle"], s["paused"], s["stop_on"], s["kill"]) == ("stopped", None, True, False, True)
+    assert s["stage"] == "paper" and s["loss_stopped"] is False
+
+
+def test_the_latest_of_practice_and_live_status_wins():
+    store, _ = book()
+    store.set_kv("status:paper", json.dumps({"ts": DAY1 - 900, "stage": "paper", "loss_stopped": False}))
+    store.set_kv("status:live", json.dumps({"ts": DAY1 - 5, "stage": "live10", "loss_stopped": True}))
+    s = views.status(store, CFG, DAY1)
+    assert (s["state"], s["stage"], s["loss_stopped"]) == ("running", "live10", True)
+
+
+def feed_db(tmp_path, minutes=()):
+    fs = FeedStore(tmp_path / "feed.db")
+    with fs.db:
+        fs.db.executemany("INSERT INTO feed_minutes (minute) VALUES (?)", [(m,) for m in minutes])
+    return connect_read_only(tmp_path / "feed.db")
+
+
+def test_a_feed_not_installed_or_never_recorded(tmp_path):
+    assert views.feed_status(None, DAY1) == {"state": "not installed", "last": None, "silent_s": 600.0}
+    assert views.feed_status(feed_db(tmp_path), DAY1) == {"state": "silent", "last": None, "silent_s": 600.0}
+
+
+@pytest.mark.parametrize("ended_ago, state", [(600, "recording"), (601, "silent")])
+def test_the_feed_is_silent_after_ten_minutes_without_a_record(tmp_path, ended_ago, state):
+    conn = feed_db(tmp_path, [DAY1 - ended_ago - 60])
+    assert views.feed_status(conn, DAY1) == {"state": state, "last": DAY1 - ended_ago, "silent_s": 600.0}
+
+
+def test_account_value_is_the_bots_equity_formula():
+    store, led = book()
+    led.apply(fill(DAY1, "conv", "S-TX", "d", "yes", "buy", 1000, 0.50, "conv-entry"))
+    store.record_sig_quotes(DAY1, [Quote("d", "m", 0.55, 0.57, None)])
+    store.set_kv("paper:day_start_equity", repr(100_000.0))
+    a = views.account(store, CFG, "paper", DAY1 + 10)
+    assert a["cash"] == pytest.approx(99_500) and a["value"] == pytest.approx(99_500 + 550)  # at the bid
+    assert a["start"] == 100_000 and a["change"] == pytest.approx(50)
+    assert a["today"] == pytest.approx(99_500 + 560 - 100_000)  # at the mid, as the loss stop marks it
+    assert a["loss_stop"] == pytest.approx(-3_000) and a["at_work"] == pytest.approx(500)
+    assert (a["cap"], a["floor"], a["owner_positions"]) == (40_000, 20_000, 0)
+
+
+def test_live_account_counts_your_own_positions_and_starts_at_the_first_snapshot():
+    store, _ = book("live", 50_000.0)
+    store.set_kv("live:external", json.dumps({"x": -200.0, "y": 0.2}))  # 200 NO on x; y is below half a share
+    store.record_sig_quotes(DAY1, [Quote("x", "m", 0.30, 0.40, None)])
+    store.record_equity(DAY1 - 100, "live", 50_000.0, 0.0)
+    a = views.account(store, replace(CFG, stage="live10"), "live", DAY1)
+    assert a["owner_positions"] == 1 and a["value"] == pytest.approx(50_000 + 200 * 0.60)  # NO sells at 1 - ask
+    assert a["start"] == 50_000 and a["cap"] == 10_000 and a["today"] is None and a["loss_stop"] is None
+
+
+def test_positions_list_fair_value_holdings_and_one_row_per_basket():
+    store, led = book()
+    led.apply(fill(DAY1, "conv", "S-TX", "d", "yes", "buy", 1000, 0.50, "conv-entry", fair=0.56))
+    basket(led, DAY1 + 5)
+    store.record_sig_quotes(DAY1, [Quote("d", "m", 0.55, 0.57, None)])
+    rows = views.positions(store, "paper")
+    assert [(r["race"], r["strategy"]) for r in rows] == [("S-OH", "arb"), ("S-TX", "conv")]
+    b, c = rows
+    assert (b["legs"], b["qty"], b["side"]) == (3, 100, "no") and b["pnl"] == pytest.approx(105.0)
+    assert b["avg"] == pytest.approx(0.95) and b["opened_at"] == DAY1 + 5
+    assert c["now"] == 0.55 and c["pnl"] == pytest.approx(50.0) and c["fair_entry"] == 0.56 and c["opened_at"] == DAY1
+
+
+def test_a_position_without_a_price_shows_no_profit():
+    store, led = book()
+    led.apply(fill(DAY1, "conv", "S-TX", "d", "yes", "buy", 1000, 0.50, "conv-entry"))
+    (row,) = views.positions(store, "paper")
+    assert row["now"] is None and row["pnl"] is None
+
+
+def test_strategy_totals_add_up_to_the_gates_live_profit():
+    store, led = book("live", 0.0)
+    led.apply(fill(DAY1, "conv", "S-TX", "d", "yes", "buy", 1000, 0.50, "conv-entry", mode="live"))
+    led.apply(fill(DAY1 + 1, "conv", "S-TX", "d", "yes", "sell", 400, 0.55, "conv-half", mode="live"))
+    basket(led, DAY1 + 2, mode="live")
+    store.record_sig_quotes(DAY1, [Quote("d", "m", 0.52, 0.54, None)])
+    s = views.overview(store, replace(CFG, stage="live10"), "live", DAY1 + 10)["strategies"]
+    assert sum(v["realized"] + v["open"] for v in s.values()) == pytest.approx(live_pnl(store))
+    assert s["conv"] == {"realized": pytest.approx(20.0), "open": pytest.approx(600 * 0.52 - 300)}
+    assert s["arb"] == {"realized": 0.0, "open": pytest.approx(105.0)}
+
+
+def test_health_counts_the_last_day_and_hides_secrets():
+    store, _ = book()
+    key, token = "sk-live-0123456789abcdef", "123456:telegram-token-abcdef"
+    store.record_event(DAY1 - 2 * 86400, "error", "crash", "old")
+    store.record_event(DAY1 - 60, "error", "crash", f"HTTPError: bad key {key} via {token}")
+    store.record_event(DAY1 - 30, "warning", "cycle-error", "slow")
+    store.record_event(DAY1 - 10, "info", "start", "hello")
+    h = views.health(store, replace(CFG, sig_api_key=key, telegram_token=token), "paper", DAY1)
+    assert (h["errors"], h["warnings"]) == (1, 1)
+    assert [e["kind"] for e in h["events"]] == ["cycle-error", "crash"]  # newest first
+    assert key not in json.dumps(h) and token not in json.dumps(h)
+    assert h["events"][1]["message"] == "HTTPError: bad key <secret> via <secret>"
+    assert h["orders"] == [] and h["gate"]["stage"] == "live10" and h["gate"]["open"] is False
+
+
+def test_the_live40_gate_leaves_the_gap_study_to_sigbot_gate():
+    store, _ = book("live", 0.0)
+    store.set_kv("stage:entered:live10", repr(DAY1 - 4 * 86400))
+    g = views.next_gate(store, replace(CFG, stage="live10"), DAY1)
+    assert g["stage"] == "live40" and g["open"] is None and all(c["ok"] for c in g["checks"][:-1])
+    assert g["checks"][-1] == {"ok": None, "text": "gap study: run `sigbot gate` on the server (it needs the "
+                                                   "market list from the API)"}
+
+
+def test_a_live40_gate_whose_stage_never_ran_keeps_its_only_check():
+    store, _ = book("live", 0.0)
+    g = views.next_gate(store, replace(CFG, stage="live40"), DAY1)
+    assert g == {"stage": "live40", "open": False, "checks": [{"ok": False, "text": "live10 has never run"}]}
+
+
+def test_the_last_stage_has_no_next_gate():
+    store, _ = book("live", 0.0)
+    store.set_kv("stage:entered:live80", repr(DAY1))
+    assert views.next_gate(store, replace(CFG, stage="live80"), DAY1) is None
+
+
+def test_the_overview_has_every_part_and_the_smart_score():
+    store, led = book()
+    for i in range(12):
+        led.apply(fill(DAY1 + i, "conv", "S-TX", "d", "yes", "buy", 10, 0.50, "conv-entry"))
+    store.set_kv("smart_score", json.dumps([{"smartScoreDecayed": 0.71, "rank": 312, "totalTraders": 4120,
+                                             "isElite": False}]))
+    store.record_equity(DAY1, "paper", 100_000.0, 0.0)
+    o = views.overview(store, CFG, "paper", DAY1 + 60)
+    assert set(o) == {"account", "smart_score", "equity", "positions", "recent", "strategies", "round_trips",
+                      "health"}
+    assert o["smart_score"] == {"score": 0.71, "rank": 312, "total": 4120, "elite": False}
+    assert o["equity"] == [(DAY1, 100_000.0)]
+    assert len(o["recent"]) == 10 and o["recent"][0]["ts"] == DAY1 + 11  # the 10 newest, newest first
+    assert o["round_trips"]["count"] == 0
+
+
+def test_one_failing_section_leaves_the_rest_of_the_overview(monkeypatch):
+    store, led = book()
+    led.apply(fill(DAY1, "conv", "S-TX", "d", "yes", "buy", 1000, 0.50, "conv-entry"))
+
+    def boom(*args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(views, "positions", boom)
+    o = views.overview(store, CFG, "paper", DAY1 + 10)
+    assert o["positions"] == {"error": "RuntimeError"}
+    assert o["account"]["at_work"] == pytest.approx(500) and len(o["recent"]) == 1 and o["smart_score"] is None

@@ -6,16 +6,23 @@ view takes (store, cfg, mode, now) and returns plain dicts and lists, ready for 
 """
 from __future__ import annotations
 
+import json
 import logging
+import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from ..config import Settings
-from ..ledger import Ledger
+from .. import gate
+from ..config import STAGE_CAPS, Settings
+from ..feed.report import READY_FRESH_S
+from ..ledger import Ledger, value_of
 from ..ledger_types import Holding
+from ..reconcile import EXTERNAL_KEY
 from ..report import live_pnl, locked_profit, practice_results
+from ..sig.models import Quote
 from ..store import Store
 
 log = logging.getLogger(__name__)
@@ -23,6 +30,12 @@ log = logging.getLogger(__name__)
 TRADES_SHOWN = 5000  # newest first; the page says how many there are in all
 ENDINGS = {"conv-exit": "target", "conv-stop": "stop", "conv-time": "time limit"}
 EPS = 1e-9
+RUNNING_S = 60.0  # the bot's last cycle at most this long ago: running (4 cycles)
+STOPPED_S = 300.0  # late up to this; stopped beyond
+DAY = 86_400.0
+RECENT = 10  # trades on the overview
+EVENTS = 5  # warnings and errors on the overview
+GAP_STUDY = "gap study: run `sigbot gate` on the server (it needs the market list from the API)"
 
 
 def utc_day(ts: float) -> str:
@@ -143,3 +156,176 @@ def results_view(store: Store, cfg: Settings, mode: str, now: float) -> Dict[str
             "round_trips": {**trip_stats(r.trips), "list": r.trips[::-1]}, "baskets": baskets(r.holdings),
             "practice": section(_practice, store, cfg) if mode == "paper" else None,
             "live": section(_live, store) if mode == "live" else None}
+
+
+def _kv_json(store: Store, key: str) -> Any:
+    raw = store.get_kv(key)
+    try:
+        return json.loads(raw) if raw else None
+    except ValueError:
+        return None
+
+
+def status(store: Store, cfg: Settings, now: float) -> Dict[str, Any]:
+    """The bot's state from the status its last cycle saved (engine._save_status), and its controls. The page ages
+    `last_cycle` itself between updates, with the same thresholds."""
+    beats = [b for b in (_kv_json(store, f"status:{m}") for m in ("live", "paper"))
+             if isinstance(b, dict) and isinstance(b.get("ts"), (int, float))]
+    beat = max(beats, key=lambda b: b["ts"], default=None)
+    last = float(beat["ts"]) if beat else None
+    age = None if last is None else now - last
+    state = "stopped" if age is None or age > STOPPED_S else "late" if age > RUNNING_S else "running"
+    return {"state": state, "last_cycle": last, "stage": str(beat.get("stage")) if beat else cfg.stage,
+            "loss_stopped": bool(beat and beat.get("loss_stopped")),
+            "paused": store.get_kv("control:paused") == "1", "stop_on": store.get_kv("control:stopped") == "1",
+            "kill": Path(cfg.kill_file).exists(), "running_s": RUNNING_S, "stopped_s": STOPPED_S}
+
+
+def feed_status(feed: Optional[sqlite3.Connection], now: float) -> Dict[str, Any]:
+    """The feed recorder: recording while its last recorded minute ended at most READY_FRESH_S ago (feed-report's
+    cut). `feed` is its database opened read only, or None when there is none."""
+    if feed is None:
+        return {"state": "not installed", "last": None, "silent_s": READY_FRESH_S}
+    last = feed.execute("SELECT MAX(minute) FROM feed_minutes").fetchone()[0]
+    end = None if last is None else float(last) + 60
+    state = "recording" if end is not None and now - end <= READY_FRESH_S else "silent"
+    return {"state": state, "last": end, "silent_s": READY_FRESH_S}
+
+
+def _quotes(store: Store, exchanges) -> Dict[str, Quote]:
+    """The last prices the bot recorded for these exchanges."""
+    out = {}
+    for ex in sorted(exchanges):
+        row = store.latest_sig_quote(ex)
+        if row:
+            out[ex] = Quote(ex, "", *row)
+    return out
+
+
+def _owner(store: Store) -> List[Holding]:
+    """Your own live positions as reconciliation saved them (exchange → shares, YES positive). Their cost is not
+    saved: one without a recorded price counts at 0."""
+    saved = _kv_json(store, EXTERNAL_KEY)
+    if not isinstance(saved, dict):
+        return []
+    return [Holding("owner", "", ex, "yes" if q > 0 else "no", abs(q), 0.0) for ex, q in sorted(saved.items())
+            if isinstance(q, (int, float)) and abs(q) >= 0.5]
+
+
+def account(store: Store, cfg: Settings, mode: str, now: float) -> Dict[str, Any]:
+    """The tiles: the bot's equity formula (cash, its holdings and, live, your positions, at the last recorded exit
+    prices), today's change at the mid against the 00:00 UTC baseline (as the loss stop marks it), the caps."""
+    holdings = store.load_holdings(mode)
+    owner = _owner(store) if mode == "live" else []
+    quotes = _quotes(store, {h.exchange_id for h in holdings + owner})
+    saved = store.get_cash(mode)
+    cash = saved if saved is not None else (cfg.paper_start_cash if mode == "paper" else 0.0)
+    value = cash + value_of(holdings, quotes) + value_of(owner, quotes)
+    mid = cash + value_of(holdings, quotes, "mid") + value_of(owner, quotes, "mid")
+    if mode == "paper":
+        start: Optional[float] = cfg.paper_start_cash
+    else:
+        first = store.first_equity("live")
+        start = first[2] if first else None
+    raw = store.get_kv(f"{mode}:day_start_equity")
+    day_start = float(raw) if raw else None
+    return {"value": value, "start": start, "change": None if start is None else value - start,
+            "today": None if day_start is None else mid - day_start,
+            "loss_stop": None if day_start is None else -cfg.daily_loss_frac * day_start,
+            "at_work": sum(h.cost for h in holdings),
+            "cap": STAGE_CAPS["paper"] if mode == "paper" else (cfg.deploy_cap if cfg.live else None),
+            "cash": cash, "floor": cfg.cash_floor, "owner_positions": len(owner)}
+
+
+def positions(store: Store, mode: str) -> List[Dict[str, Any]]:
+    """What the bot holds now: fair-value holdings at their last recorded exit price; one row per basket."""
+    holdings = store.load_holdings(mode)
+    quotes = _quotes(store, {h.exchange_id for h in holdings if h.strategy != "arb"})
+    rows = []
+    for h in holdings:
+        if h.strategy == "arb":
+            continue
+        q = quotes.get(h.exchange_id)
+        px = q.exit_price(h.side) if q else None
+        rows.append({"race": h.race, "strategy": h.strategy, "exchange": h.exchange_id, "side": h.side,
+                     "qty": h.qty, "avg": h.avg, "now": px, "pnl": None if px is None else h.qty * px - h.cost,
+                     "opened_at": h.opened_at or None, "fair_entry": h.fair_entry})
+    for b in baskets(holdings):
+        rows.append({"race": b["race"], "strategy": "arb", "exchange": None, "side": "no", "legs": b["legs"],
+                     "qty": b["sets"], "avg": b["cost"] / b["sets"] if b["sets"] else None, "now": None,
+                     "pnl": b["locked"], "opened_at": b["opened_at"], "fair_entry": None})
+    return sorted(rows, key=lambda r: (r["race"], r["strategy"]))
+
+
+def strategies(store: Store, r: Replay) -> Dict[str, Dict[str, float]]:
+    """Per strategy: realized profit, and what is open (baskets: locked profit; fair value: open positions at their
+    last exit price, 0 without one). Together: report.live_pnl."""
+    done = realized(r.trades)
+    conv = [h for h in r.holdings if h.strategy == "conv"]
+    quotes = _quotes(store, {h.exchange_id for h in conv})
+    open_conv = 0.0
+    for h in conv:
+        q = quotes.get(h.exchange_id)
+        px = q.exit_price(h.side) if q else None
+        open_conv += h.qty * px - h.cost if px is not None else 0.0
+    return {"arb": {"realized": done["arb"], "open": sum(b["locked"] for b in baskets(r.holdings))},
+            "conv": {"realized": done["conv"], "open": open_conv}}
+
+
+def redact(text: str, cfg: Settings) -> str:
+    """An event's message as the page may show it: the API key and the Telegram token blanked, 300 characters."""
+    for secret in (cfg.sig_api_key, cfg.telegram_token):
+        if secret and len(secret) >= 8:  # a real secret; a short test value would blank ordinary words
+            text = text.replace(secret, "<secret>")
+    return text[:300]
+
+
+def next_gate(store: Store, cfg: Settings, now: float) -> Optional[Dict[str, Any]]:
+    """The gate `sigbot gate` shows (the next stage's), except the live40 gap study: it needs the market list from
+    the API, which the dashboard never calls, so its check is left to `sigbot gate`."""
+    stage = cfg.stage if cfg.live and gate.entered(store, cfg.stage) is None else gate.NEXT.get(cfg.stage)
+    if stage is None:
+        return None
+    found = gate.check(stage, store, cfg, now).checks
+    checks: List[Dict[str, Any]] = [{"ok": ok, "text": text} for ok, text in found]
+    if stage == "live40" and checks and checks[-1]["text"].startswith("gap study"):
+        checks[-1] = {"ok": None, "text": GAP_STUDY}
+    known = [c["ok"] for c in checks if c["ok"] is not None]
+    is_open = False if not all(known) else (None if len(known) < len(checks) else True)
+    return {"stage": stage, "open": is_open, "checks": checks}
+
+
+def health(store: Store, cfg: Settings, mode: str, now: float) -> Dict[str, Any]:
+    events = store.events_since(now - DAY)
+    shown = [e for e in events if e[1] in ("error", "warning")][-EVENTS:][::-1]
+    orders = store.pending_orders() if mode == "live" else []
+    return {"errors": sum(1 for e in events if e[1] == "error"),
+            "warnings": sum(1 for e in events if e[1] == "warning"),
+            "events": [{"ts": ts, "level": lv, "kind": kind, "message": redact(msg, cfg)}
+                       for ts, lv, kind, msg in shown],
+            "orders": [{"race": o.race, "side": o.side, "action": o.action, "qty": o.qty, "limit": o.limit,
+                        "reason": o.reason, "placed_at": o.placed_at, "state": o.state} for o in orders],
+            "gate": section(next_gate, store, cfg, now)}
+
+
+def smart_score(store: Store) -> Optional[Dict[str, Any]]:
+    """The latest Smart Score the bot saved (once a day, at 00:00 UTC)."""
+    rows = _kv_json(store, "smart_score")
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        return None
+    r = rows[0]
+    return {"score": r.get("smartScoreDecayed"), "rank": r.get("rank"), "total": r.get("totalTraders"),
+            "elite": r.get("isElite")}
+
+
+def overview(store: Store, cfg: Settings, mode: str, now: float) -> Dict[str, Any]:
+    r = section(replay, store, mode)
+    failed = isinstance(r, dict)
+    return {"account": section(account, store, cfg, mode, now),
+            "smart_score": section(smart_score, store),
+            "equity": section(store.equity_series, mode),
+            "positions": section(positions, store, mode),
+            "recent": r if failed else r.trades[::-1][:RECENT],
+            "strategies": r if failed else section(strategies, store, r),
+            "round_trips": r if failed else trip_stats(r.trips),
+            "health": section(health, store, cfg, mode, now)}
