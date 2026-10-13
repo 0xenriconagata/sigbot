@@ -249,3 +249,21 @@ def test_feed_does_not_start_with_budgets_that_do_not_fit(tmp_path, monkeypatch)
     with pytest.raises(ConfigError, match="FEED_READ_BUDGET"):  # main() turns it into exit 2
         cli.cmd_feed(cfg(tmp_path, read_budget=90, feed_db_path=tmp_path / "feed.db"))
     assert not (tmp_path / "feed.db").exists()
+
+
+def test_dash_does_not_start_with_a_bad_port(tmp_path, monkeypatch):
+    def listened(*args, **kw):
+        raise AssertionError("the dashboard listened")
+
+    monkeypatch.setattr(cli.dash_server, "make_server", listened)
+    with pytest.raises(ConfigError, match="DASH_PORT"):  # main() turns it into exit 2
+        cli.cmd_dash(cfg(tmp_path, dash_port=80))
+
+
+def test_dash_says_when_its_port_is_taken(tmp_path, monkeypatch, capsys):
+    def taken(*args, **kw):
+        raise OSError(98, "Address already in use")
+
+    monkeypatch.setattr(cli.dash_server, "make_server", taken)
+    assert cli.cmd_dash(cfg(tmp_path)) == 1
+    assert "could not listen on 127.0.0.1:8080" in capsys.readouterr().out

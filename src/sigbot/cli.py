@@ -12,6 +12,8 @@
   sigbot feed         the realtime feed recorder (Plan 2b; its own service on the server): records the books and
                       trades the feed pushes, checked against the REST prices, in data/feed.db. It never trades
   sigbot feed-report  what the feed has recorded, and whether it is ready for election night
+  sigbot dash         the dashboard (Plan 2c; its own service on the server): a private page on 127.0.0.1:8080
+                      with the bot's state, positions, trades and results, updated while open. View only
 
 `check`, `map`, `report` and `analyze` share the account's read budget with a running `sigbot run`
 (100 reads a minute for every key); run them sparingly while the bot is live.
@@ -34,7 +36,8 @@ import httpx
 
 from . import analyze, gate, history
 from .catalog import Catalog, office
-from .config import ConfigError, Settings, check_feed, load_settings
+from .config import ConfigError, Settings, check_dash, check_feed, load_settings
+from .dash import server as dash_server
 from .engine import Engine
 from .feed import report as feed_report
 from .feed.client import FeedClient
@@ -357,9 +360,30 @@ def cmd_feed_report(cfg: Settings) -> int:
     return 0
 
 
+def cmd_dash(cfg: Settings) -> int:
+    """The dashboard: its own process, reading the bot's and the feed's databases read only; no API call."""
+    check_dash(cfg)  # a ConfigError is exit 2: systemd leaves the dashboard stopped, the bot runs on
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        server = dash_server.make_server(cfg)
+    except OSError as e:
+        print(f"sigbot dash could not listen on 127.0.0.1:{cfg.dash_port}: {type(e).__name__} (another dashboard "
+              "running? DASH_PORT picks another port)")
+        return 1
+    print(f"Dashboard on http://127.0.0.1:{cfg.dash_port}. From your PC: ssh -N -L {cfg.dash_port}:127.0.0.1:"
+          f"{cfg.dash_port} root@SERVER, then open http://localhost:{cfg.dash_port}", flush=True)
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    try:
+        dash_server.serve(server, stop)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
 COMMANDS = {"check": cmd_check, "map": cmd_map, "verify-map": cmd_verify, "run": cmd_run, "gate": cmd_gate,
             "report": cmd_report, "analyze": cmd_analyze, "history": cmd_history, "feed": cmd_feed,
-            "feed-report": cmd_feed_report}
+            "feed-report": cmd_feed_report, "dash": cmd_dash}
 
 
 def main(argv: Optional[List[str]] = None) -> int:

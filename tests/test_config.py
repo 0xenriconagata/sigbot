@@ -1,8 +1,9 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from sigbot.config import ConfigError, check_feed, load_settings
+from sigbot.config import ConfigError, check_dash, check_feed, load_settings
 
 BASE = {"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "midterms"}
 
@@ -78,3 +79,13 @@ def test_feed_settings_and_the_shared_budget():
         s = load_settings({**BASE, key: value})  # a feed setting never stops the trader...
         with pytest.raises(ConfigError, match=name):
             check_feed(s)  # ...only the feed, when it starts
+
+
+def test_dash_port_is_checked_only_by_the_dashboard():
+    s = load_settings({**BASE, "DASH_PORT": "80"})  # the trader still starts with it
+    assert s.dash_port == 80 and load_settings(BASE).dash_port == 8080
+    with pytest.raises(ConfigError, match="DASH_PORT"):
+        check_dash(s)
+    with pytest.raises(ConfigError, match="DASH_PORT"):
+        check_dash(replace(s, dash_port=65536))
+    check_dash(replace(s, dash_port=8080))
