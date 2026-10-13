@@ -255,6 +255,7 @@ The live executor (Plan 2) slots in without touching the strategies.
 | 1. Practice mode | Everything in §5 + deploy + Telegram; runs 24/7 in practice | Oct 10–12 |
 | 2. Live trading | Live executor (multi-leg baskets, repairs, expiries, canonical-response handling), reconciliation every 60 s, cash sync, start-up cancel-all, stage gating, history-based go/no-go (the realtime-client prototype moved to its own plan, 2b, so live trading is not held up by it) | Oct 13–18 |
 | 2b. Realtime feed | `sigbot feed` as its own service: the private markets topic, revision gaps, versioned books, REST checks, recordings and `feed-report` (recording only; the bot does not use it yet) | Oct 13–18, beside live10 |
+| 2c. Dashboard | `sigbot dash` as its own service: a private page (overview, trades, results) that updates while open, over read-only databases, reached through an SSH tunnel; spec `2026-10-12-sigbot-dashboard-design.md` | Oct 13–14, before live10 |
 | 3. Election night | §3.3 on the realtime feed (2b's client inside the bot); rehearsal on 2b's recordings | Oct 19–28 |
 | Freeze | Rehearsal only; fixes but no features | Oct 29 – Nov 2 |
 
