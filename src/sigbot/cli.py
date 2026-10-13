@@ -9,6 +9,9 @@
   sigbot report       practice results (contested fills, uncontested simulated P&L), then live results
   sigbot analyze      from the recorded quotes: how often and how fast tournament prices close gaps to real money
   sigbot history      the same study on hourly history since Oct 1 (tournament trades against Kalshi), ~10 minutes
+  sigbot feed         the realtime feed recorder (Plan 2b; its own service on the server): records the books and
+                      trades the feed pushes, checked against the REST prices, in data/feed.db. It never trades
+  sigbot feed-report  what the feed has recorded, and whether it is ready for election night
 
 `check`, `map`, `report` and `analyze` share the account's read budget with a running `sigbot run`
 (100 reads a minute for every key); run them sparingly while the bot is live.
@@ -33,6 +36,10 @@ from . import analyze, gate, history
 from .catalog import Catalog, office
 from .config import ConfigError, Settings, load_settings
 from .engine import Engine
+from .feed import report as feed_report
+from .feed.client import FeedClient
+from .feed.state import FeedState
+from .feed.store import FeedStore
 from .fair import fair_value, source_probs
 from .ledger import Ledger
 from .live import LiveExecutor
@@ -316,8 +323,42 @@ def cmd_history(cfg: Settings) -> int:
     return 0
 
 
+def cmd_feed(cfg: Settings) -> int:
+    """The realtime feed recorder: its own process, budget, database and log; it never trades."""
+    setup_logging(cfg.feed_log_path)
+    logging.getLogger("websockets").setLevel(logging.WARNING)
+    api = SigApi(SigClient(cfg.sig_api_key, cfg.sig_base_url, cfg.feed_read_budget, cfg.feed_write_budget),
+                 cfg.tournament_slug)
+    feed = FeedClient(cfg, api, FeedState(), FeedStore(cfg.feed_db_path))
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    try:
+        feed.run(stop)
+    except KeyboardInterrupt:
+        stop.set()
+    except SigError as e:
+        if e.code not in KEY_PROBLEMS:
+            raise
+        print(f"sigbot feed stopped: {e.code}: {e.message}. It needs a valid API key (the read scope is enough): fix "
+              ".env, then systemctl restart sigbot sigbot-feed.")
+        return 2
+    return 0
+
+
+def cmd_feed_report(cfg: Settings) -> int:
+    path = cfg.feed_db_path
+    if not path.exists():
+        print("No feed recorded yet: the sigbot-feed service writes data/feed.db once it runs "
+              "(systemctl status sigbot-feed).")
+        return 0
+    size = sum(p.stat().st_size for p in (path, Path(f"{path}-wal")) if p.exists())
+    print(feed_report.text(FeedStore(path), time.time(), size))
+    return 0
+
+
 COMMANDS = {"check": cmd_check, "map": cmd_map, "verify-map": cmd_verify, "run": cmd_run, "gate": cmd_gate,
-            "report": cmd_report, "analyze": cmd_analyze, "history": cmd_history}
+            "report": cmd_report, "analyze": cmd_analyze, "history": cmd_history, "feed": cmd_feed,
+            "feed-report": cmd_feed_report}
 
 
 def main(argv: Optional[List[str]] = None) -> int:

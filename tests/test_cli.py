@@ -6,11 +6,12 @@ import respx
 
 from sigbot import cli
 from sigbot.config import ConfigError, load_settings
+from sigbot.feed.store import FeedStore
 from sigbot.ledger import Ledger
 from sigbot.ledger_types import Fill
 from sigbot.refs.defirate import SENATE_CSV
 from sigbot.sig.api import SigApi
-from sigbot.sig.client import SigClient
+from sigbot.sig.client import SigClient, SigError
 from sigbot.store import Store
 
 BASE = "https://api.test/api/v1"
@@ -202,3 +203,38 @@ def test_a_network_error_is_one_line_and_exit_1(tmp_path, monkeypatch, capsys):
         assert cli.main(["verify-map"]) == 1
     out = capsys.readouterr().out.strip()
     assert out.startswith("Network error: HTTPStatusError: ") and "503" in out and "\n" not in out
+
+
+def test_feed_report_without_recordings(tmp_path, capsys):
+    c = cfg(tmp_path, feed_db_path=tmp_path / "feed.db")
+    assert cli.cmd_feed_report(c) == 0 and "No feed recorded yet" in capsys.readouterr().out
+    assert not (tmp_path / "feed.db").exists()  # the report never creates the database
+
+
+def test_feed_report_reads_the_recordings(tmp_path, capsys):
+    c = cfg(tmp_path, feed_db_path=tmp_path / "feed.db")
+    st = FeedStore(c.feed_db_path)
+    st.db.execute("INSERT INTO feed_minutes VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                  (1.8e9, 60.0, 5, 10, 10, 1, 1, 0, 0, 0, 0))
+    st.db.commit()
+    assert cli.cmd_feed_report(c) == 0
+    assert "Ready for election night: NOT YET" in capsys.readouterr().out
+
+
+def test_feed_runs_on_its_own_budget_and_stops_for_a_key_problem(tmp_path, monkeypatch, capsys):
+    seen = {}
+
+    class FakeFeed:
+        def __init__(self, cfg, api, state, store, **kw):
+            seen["api"] = api
+
+        def run(self, stop):
+            raise SigError(401, "API_KEY_REVOKED", "revoked")
+
+    monkeypatch.setattr(cli, "FeedClient", FakeFeed)
+    monkeypatch.setattr(cli, "setup_logging", lambda path: None)
+    c = cfg(tmp_path, feed_db_path=tmp_path / "feed.db")
+    assert cli.cmd_feed(c) == 2  # the owner must act: systemd does not restart it
+    assert "API_KEY_REVOKED" in capsys.readouterr().out
+    client = seen["api"].client
+    assert round(client.reads.rate * 60) == c.feed_read_budget == 10 and round(client.writes.rate * 60) == 2
