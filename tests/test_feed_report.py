@@ -4,6 +4,7 @@ from sigbot.feed import report
 from sigbot.feed.store import FeedStore
 
 T0 = 1_792_000_000.0
+HEALTHY = (0.4,) * 25 + (0.6,) * 20 + (2.5,) * 5  # 50 timed book changes
 
 
 def seed(st, days=2.0, up=1.0, agree=(990, 1000), lat=(0.4, 0.6, 2.5)):
@@ -28,11 +29,11 @@ def test_nothing_recorded_yet(tmp_path):
 
 def test_a_healthy_feed_is_ready(tmp_path):
     st = FeedStore(tmp_path / "feed.db")
-    end = seed(st)
+    end = seed(st, lat=HEALTHY)
     out = report.text(st, end + 30, 12_300_000)
     assert "(2.0 days)" in out and "Subscribed 100.0% of that time: 2 subscriptions, 1 dropped" in out
     assert "10.0 messages a minute (busiest minute 10, largest message 9 KB); 3.0 books and 1.0 trades" in out
-    assert "median 0.60 s, 95% 2.50 s, max 2.50 s over 3 book changes" in out
+    assert "median 0.60 s, 95% 2.50 s, max 2.50 s over 50 book changes" in out
     assert "99.0% of 1,000 comparisons" in out and "feed.db 12.3 MB" in out
     assert out.splitlines()[-1] == "Ready for election night: YES"
 
@@ -40,7 +41,7 @@ def test_a_healthy_feed_is_ready(tmp_path):
 def test_a_weak_feed_is_not_ready_and_says_why(tmp_path):
     st = FeedStore(tmp_path / "feed.db")
     end = seed(st, days=0.5, up=0.9, agree=(900, 1000), lat=(1.0, 4.0, 5.0))
-    last = report.text(st, end + 30).splitlines()[-1]
+    last = report.text(st, end).splitlines()[-1]
     assert last.startswith("Ready for election night: NOT YET - 0.5 days recorded (need 1)")
     assert "subscribed 90.0% of the time (need 99%)" in last and "95% latency 5.00 s (need <= 3 s)" in last
     assert "agreement 90.0% (need 98%)" in last
@@ -52,3 +53,18 @@ def test_clock_skew_can_make_latency_negative(tmp_path):
     n, median, p95, top = report.latency(st, end - 3600)
     assert n == 3 and median == pytest.approx(-0.2) and p95 == pytest.approx(0.1) == top
     assert "median -0.20 s, 95% 0.10 s" in report.text(st, end)
+
+
+def test_a_feed_that_stopped_is_not_ready(tmp_path):
+    st = FeedStore(tmp_path / "feed.db")
+    end = seed(st, lat=HEALTHY)
+    out = report.text(st, end + 20 * 3600)  # the service died 20 hours ago
+    assert "last record 20.0 h ago" in out and "Subscribed 70.6% of that time" in out
+    assert out.splitlines()[-1].startswith("Ready for election night: NOT YET - nothing recorded for 20.0 h")
+
+
+def test_a_verdict_needs_enough_evidence(tmp_path):
+    st = FeedStore(tmp_path / "feed.db")
+    end = seed(st)  # three timed book changes
+    assert report.text(st, end).splitlines()[-1] == (
+        "Ready for election night: NOT YET - 3 book changes timed in the last 24 h (need 50)")

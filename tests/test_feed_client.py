@@ -82,6 +82,7 @@ class FakeServer:
     def __init__(self, clock, stop, until):
         self.clock, self.stop, self.until = clock, stop, until
         self.join_status = "ok"
+        self.join_reason = "Unauthorized: not a member"
         self.answer_heartbeats = True
         self.sessions = []  # what the client sent, one list per connection
         self.frames = deque()  # (at, raw frame or exception to raise)
@@ -107,7 +108,7 @@ class FakeConn:
         if d["event"] == "phx_join":
             ok = s.join_status == "ok"
             self.inbox.append(json.dumps({"topic": d["topic"], "event": "phx_reply", "ref": d["ref"], "payload": {
-                "status": s.join_status, "response": {} if ok else {"reason": "Unauthorized: not a member"}}}))
+                "status": s.join_status, "response": {} if ok else {"reason": s.join_reason}}}))
         if d["event"] == "heartbeat" and s.answer_heartbeats:
             self.inbox.append(json.dumps({"topic": "phoenix", "event": "phx_reply", "ref": d["ref"],
                                           "payload": {"status": "ok", "response": {}}}))
@@ -322,3 +323,12 @@ def test_the_worker_runs_jobs_off_the_calling_thread():
         time.sleep(0.01)
     assert out[0][0] == "thread" and out[0][1] != threading.get_ident() and out[0][2] is None
     assert out[1][0] == "broken" and isinstance(out[1][2], ZeroDivisionError) and worker.busy == set()
+
+
+def test_a_join_error_that_is_not_a_refusal_is_retried_soon(w):
+    w.server.join_status = "error"
+    w.server.join_reason = "Realtime was unable to connect to the project database"
+    w.server.until = T0 + 10
+    w.fc.run(w.stop)
+    assert w.delays == [1.0, 2.0, 5.0, 10.0] and w.api.minted == 1  # the usual backoff, the same token
+    assert events(w.store, "refused") == [] and len(events(w.store, "disconnect")) == 4

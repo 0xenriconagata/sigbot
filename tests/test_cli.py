@@ -238,3 +238,14 @@ def test_feed_runs_on_its_own_budget_and_stops_for_a_key_problem(tmp_path, monke
     assert "API_KEY_REVOKED" in capsys.readouterr().out
     client = seen["api"].client
     assert round(client.reads.rate * 60) == c.feed_read_budget == 10 and round(client.writes.rate * 60) == 2
+
+
+def test_feed_does_not_start_with_budgets_that_do_not_fit(tmp_path, monkeypatch):
+    def started(*args, **kw):
+        raise AssertionError("the feed started")  # and would have gone to the network
+
+    monkeypatch.setattr(cli, "setup_logging", lambda path: None)
+    monkeypatch.setattr(cli, "FeedClient", started)
+    with pytest.raises(ConfigError, match="FEED_READ_BUDGET"):  # main() turns it into exit 2
+        cli.cmd_feed(cfg(tmp_path, read_budget=90, feed_db_path=tmp_path / "feed.db"))
+    assert not (tmp_path / "feed.db").exists()

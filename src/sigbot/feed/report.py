@@ -12,6 +12,8 @@ READY_DAYS = 1.0
 READY_UP = 0.99
 READY_P95_S = 3.0
 READY_AGREE = 0.98
+READY_SAMPLES = 50  # timed book changes, and comparisons, before the verdict means anything
+READY_FRESH_S = 600.0  # the last recorded minute must be this recent: a stopped feed is not ready
 PUSHED = "FROM feed_tops WHERE source = 'push' AND engine_at IS NOT NULL AND recv >= ?"
 
 
@@ -33,6 +35,10 @@ def latency(store: FeedStore, since: float) -> Optional[Tuple[int, float, float,
     return n, at(0.5), at(0.95), at(1.0)
 
 
+def _ago(seconds: float) -> str:
+    return f"{seconds / 60:.0f} min" if seconds < 7200 else f"{seconds / 3600:.1f} h"
+
+
 def text(store: FeedStore, now: float, size_bytes: int = 0) -> str:
     db = store.db
     first, last, up, msgs, peak, biggest, books, trades, gaps, too_large = db.execute(
@@ -40,8 +46,10 @@ def text(store: FeedStore, now: float, size_bytes: int = 0) -> str:
         "SUM(trades), SUM(gaps), SUM(too_large) FROM feed_minutes").fetchone()
     if first is None:
         return "No feed recorded yet: is the sigbot-feed service running? (systemctl status sigbot-feed)"
-    span = last + 60 - first
-    minutes, days, uptime = span / 60, span / DAY, (up or 0.0) / span
+    end = last + 60
+    idle = max(0.0, now - end)  # since the last recorded minute: time the feed was not even running counts
+    span = max(now, end) - first
+    minutes, days, uptime = (end - first) / 60, span / DAY, (up or 0.0) / span
     kinds = dict(db.execute("SELECT kind, COUNT(*) FROM feed_events GROUP BY kind").fetchall())
     refreshed = db.execute("SELECT COUNT(*) FROM feed_events WHERE kind = 'token' AND detail = 'refreshed'"
                            ).fetchone()[0]
@@ -51,7 +59,7 @@ def text(store: FeedStore, now: float, size_bytes: int = 0) -> str:
     n_trades = db.execute("SELECT COUNT(*) FROM feed_trades").fetchone()[0]
     lat = latency(store, now - DAY)
     lines = [
-        f"Feed recorded from {_utc(first)} to {_utc(last + 60)} ({days:.1f} days)",
+        f"Feed recorded from {_utc(first)} to {_utc(end)} ({days:.1f} days); last record {_ago(idle)} ago",
         f"Subscribed {uptime:.1%} of that time: {kinds.get('subscribed', 0)} subscriptions, "
         f"{kinds.get('disconnect', 0) + kinds.get('error', 0)} dropped, {kinds.get('refused', 0)} refused joins, "
         f"{refreshed} token refreshes",
@@ -67,15 +75,19 @@ def text(store: FeedStore, now: float, size_bytes: int = 0) -> str:
         f"Recorded: {tops:,} top-of-book changes, {n_trades:,} trades; feed.db {size_bytes / 1e6:.1f} MB",
     ]
     fails: List[str] = []
+    if idle > READY_FRESH_S:
+        fails.append(f"nothing recorded for {_ago(idle)} (is sigbot-feed running?)")
     if days < READY_DAYS:
         fails.append(f"{days:.1f} days recorded (need {READY_DAYS:.0f})")
     if uptime < READY_UP:
         fails.append(f"subscribed {uptime:.1%} of the time (need {READY_UP:.0%})")
-    if lat is None or lat[2] > READY_P95_S:
-        fails.append("95% latency " + ("unknown" if lat is None else f"{lat[2]:.2f} s")
-                     + f" (need <= {READY_P95_S:.0f} s)")
-    if not compared or agreed / compared < READY_AGREE:
-        fails.append("agreement " + ("unknown" if not compared else f"{agreed / compared:.1%}")
-                     + f" (need {READY_AGREE:.0%})")
+    if lat is None or lat[0] < READY_SAMPLES:
+        fails.append(f"{0 if lat is None else lat[0]} book changes timed in the last 24 h (need {READY_SAMPLES})")
+    if lat is not None and lat[2] > READY_P95_S:
+        fails.append(f"95% latency {lat[2]:.2f} s (need <= {READY_P95_S:.0f} s)")
+    if compared < READY_SAMPLES:
+        fails.append(f"{compared} comparisons with the REST prices (need {READY_SAMPLES})")
+    elif agreed / compared < READY_AGREE:
+        fails.append(f"agreement {agreed / compared:.1%} (need {READY_AGREE:.0%})")
     lines.append("Ready for election night: " + ("YES" if not fails else "NOT YET - " + "; ".join(fails)))
     return "\n".join(lines)

@@ -141,8 +141,7 @@ def _validate(s: Settings) -> None:
     positive = ("read_budget", "write_budget", "sig_poll_s", "ref_poll_s", "ref_max_age_s", "min_order_qty",
                 "paper_start_cash", "arb_max_sets", "kalshi_min_oi", "poly_min_depth", "catalog_refresh_s",
                 "fair_outage_alert_s", "conv_max_hold_h", "arb_min_profit", "conv_min_edge", "conv_stop",
-                "live_order_expiry_s", "max_orders_per_tick", "arb_repair_s", "reconcile_s", "conv_stop_confirm_s",
-                "feed_read_budget", "feed_write_budget", "feed_check_s", "feed_keep_days")
+                "live_order_expiry_s", "max_orders_per_tick", "arb_repair_s", "reconcile_s", "conv_stop_confirm_s")
     non_negative = ("conv_exit_band", "conv_unc_mult", "cash_floor", "max_books_per_tick", "conv_stop_cooldown_h")
     fractions = ("race_cap_frac", "arb_cap_frac", "net_cap_frac", "daily_loss_frac", "arb_depth_frac",
                  "arb_capital_bound_frac", "arb_early_share", "conv_kelly", "conv_take_half_at", "conv_depth_frac",
@@ -176,6 +175,15 @@ def _validate(s: Settings) -> None:
                           f"WRITE_BUDGET={s.write_budget} a minute")
     if s.read_budget > 100 or s.write_budget > 30:
         raise ConfigError(f"READ_BUDGET must be <= 100 and WRITE_BUDGET <= 30 (the account's per-minute limits), not {s.read_budget}/{s.write_budget}")
+
+
+def check_feed(s: Settings) -> None:
+    """The feed recorder's own settings, checked when `sigbot feed` starts and never for the trader: a FEED_* value
+    or a budget that leaves the feed no room stops the feed, not the bot."""
+    for name in ("feed_read_budget", "feed_write_budget", "feed_check_s", "feed_keep_days"):
+        v = getattr(s, name)
+        if not v > 0:  # also rejects NaN
+            raise ConfigError(f"{name.upper()} must be greater than 0, not {v!r}")
     if s.read_budget + s.feed_read_budget > 90 or s.write_budget + s.feed_write_budget > 28:
         raise ConfigError(f"READ_BUDGET + FEED_READ_BUDGET ({s.read_budget} + {s.feed_read_budget}) must stay within "
                           f"90 and WRITE_BUDGET + FEED_WRITE_BUDGET ({s.write_budget} + {s.feed_write_budget}) within "

@@ -34,7 +34,7 @@ import httpx
 
 from . import analyze, gate, history
 from .catalog import Catalog, office
-from .config import ConfigError, Settings, load_settings
+from .config import ConfigError, Settings, check_feed, load_settings
 from .engine import Engine
 from .feed import report as feed_report
 from .feed.client import FeedClient
@@ -325,6 +325,7 @@ def cmd_history(cfg: Settings) -> int:
 
 def cmd_feed(cfg: Settings) -> int:
     """The realtime feed recorder: its own process, budget, database and log; it never trades."""
+    check_feed(cfg)  # a ConfigError is exit 2: systemd leaves the feed stopped, the bot runs on
     setup_logging(cfg.feed_log_path)
     logging.getLogger("websockets").setLevel(logging.WARNING)
     api = SigApi(SigClient(cfg.sig_api_key, cfg.sig_base_url, cfg.feed_read_budget, cfg.feed_write_budget),

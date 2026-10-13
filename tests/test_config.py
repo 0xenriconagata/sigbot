@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from sigbot.config import ConfigError, load_settings
+from sigbot.config import ConfigError, check_feed, load_settings
 
 BASE = {"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "midterms"}
 
@@ -68,11 +68,13 @@ def test_feed_settings_and_the_shared_budget():
     s = load_settings(BASE)
     assert (s.feed_read_budget, s.feed_write_budget, s.feed_check_s, s.feed_keep_days) == (10, 2, 120.0, 14.0)
     assert s.feed_db_path == Path("data/feed.db") and s.feed_log_path == Path("data/feed.log")
-    with pytest.raises(ConfigError, match="FEED_READ_BUDGET"):
-        load_settings({**BASE, "FEED_READ_BUDGET": "20"})  # 80 + 20 > 90
-    with pytest.raises(ConfigError, match="FEED_WRITE_BUDGET"):
-        load_settings({**BASE, "FEED_WRITE_BUDGET": "5"})  # 25 + 5 > 28
-    assert load_settings({**BASE, "READ_BUDGET": "60", "FEED_READ_BUDGET": "30"}).feed_read_budget == 30
-    for name in ("FEED_CHECK_S", "FEED_KEEP_DAYS", "FEED_READ_BUDGET"):
+    check_feed(s)  # the defaults fit beside the bot's
+    check_feed(load_settings({**BASE, "READ_BUDGET": "60", "FEED_READ_BUDGET": "30"}))
+    for (key, value), name in ((("FEED_READ_BUDGET", "20"), "FEED_READ_BUDGET"),  # 80 + 20 > 90
+                               (("FEED_WRITE_BUDGET", "5"), "FEED_WRITE_BUDGET"),  # 25 + 5 > 28
+                               (("READ_BUDGET", "90"), "FEED_READ_BUDGET"),  # the bot's own budget, raised
+                               (("FEED_CHECK_S", "0"), "FEED_CHECK_S"), (("FEED_KEEP_DAYS", "0"), "FEED_KEEP_DAYS"),
+                               (("FEED_READ_BUDGET", "0"), "FEED_READ_BUDGET")):
+        s = load_settings({**BASE, key: value})  # a feed setting never stops the trader...
         with pytest.raises(ConfigError, match=name):
-            load_settings({**BASE, name: "0"})
+            check_feed(s)  # ...only the feed, when it starts

@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import math
 import queue
+import re
 import threading
 import time
 from typing import Any, Callable, List, Optional, Set, Tuple
@@ -44,6 +45,7 @@ BACKOFF_S = (1.0, 2.0, 5.0, 10.0, 30.0, 60.0)
 REFUSED_BACKOFF_S = (300.0, 600.0, 1200.0, 2400.0, 3600.0)
 MAX_MISMATCH_EVENTS = 5  # per check
 MAX_UNKNOWN = 20  # unexpected messages recorded per process
+REFUSALS = re.compile(r"Unauthorized|Too many channels", re.IGNORECASE)  # the doc's joins that never fix themselves
 DAY = 86400.0
 
 
@@ -199,7 +201,10 @@ class FeedClient:
                 elif msg.event == "phx_reply" and msg.ref == join_ref:
                     status, reason = protocol.reply_status(msg)
                     if status != "ok":
-                        raise Refused(reason or f"join answered {status}")
+                        why = reason or f"join answered {status}"
+                        if REFUSALS.search(reason):
+                            raise Refused(why)
+                        raise Disconnected(f"join failed: {why}")  # anything else passes: the usual backoff
                     joined, self._joined_at = True, now
                     self._on_subscribed(now)
                 elif msg.event == "phx_reply" and msg.ref == hb_ref:

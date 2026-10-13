@@ -152,7 +152,8 @@ election night, when polling every 15 seconds is too slow. `sigbot feed-report` 
 feed has been, and whether it is ready for election night.
 
 - It has its own share of the account's API budget: 10 reads and 2 writes a minute (`FEED_READ_BUDGET`,
-  `FEED_WRITE_BUDGET`). With the bot's they may not exceed 90 and 28. Its token costs one write every ~3 hours.
+  `FEED_WRITE_BUDGET`). With the bot's they may not exceed 90 and 28; the feed checks that when it starts, so a
+  feed setting never stops the bot. Its token costs one write every ~3 hours.
 - Both services read the same `.env`. After changing it (a new key), restart both:
   `systemctl restart sigbot sigbot-feed`. A key the feed cannot use stops it (exit code 2) until then.
 - Recordings older than 14 days are deleted (`FEED_KEEP_DAYS`). With less than 2 GB free on the disk it stops
