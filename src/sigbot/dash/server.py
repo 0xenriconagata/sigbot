@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
-from ..config import Settings
+from ..config import ConfigError, Settings, load_settings
 from ..store import Store, connect_read_only
 from . import views
 
@@ -56,6 +56,33 @@ def finite(value: Any) -> Any:
     return value
 
 
+def _stamp(path: Path) -> Optional[Tuple[int, int]]:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def settings_from_env(cfg: Settings, path: Path = Path(".env")) -> Callable[[], Settings]:
+    """The settings, read again whenever .env changes (a new key, token or stage), so the page follows the bot
+    without a restart and keeps blanking the current secrets. A .env that does not load keeps the last good ones."""
+    state: Dict[str, Any] = {"stamp": _stamp(path), "cfg": cfg}
+
+    def current() -> Settings:
+        stamp = _stamp(path)
+        if stamp != state["stamp"]:
+            state["stamp"] = stamp
+            try:
+                state["cfg"] = load_settings(env_file=str(path))
+            except ConfigError as e:
+                log.warning("dashboard: .env changed but does not load (%s); keeping the last settings",
+                            type(e).__name__)
+        return state["cfg"]
+
+    return current
+
+
 class NoDatabase(Exception):
     """The bot has not created its database yet."""
 
@@ -63,14 +90,22 @@ class NoDatabase(Exception):
 class Dash:
     """The databases, opened read only on first use, and the views cached per change of the bot's database."""
 
-    def __init__(self, cfg: Settings, clock: Callable[[], float] = time.time):
+    def __init__(self, cfg: Settings, clock: Callable[[], float] = time.time,
+                 settings: Optional[Callable[[], Settings]] = None):
         self.cfg, self.clock = cfg, clock
+        self.settings = settings or (lambda: cfg)
         self.lock = threading.Lock()
         self.store: Optional[Store] = None
         self.feed: Optional[sqlite3.Connection] = None
         self.cache: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self.cached_at: Optional[int] = None
         self.live_begun, self.begun_at = False, None
+
+    def _refresh(self) -> None:
+        """New settings (see settings_from_env) drop the cached views: they hold the stage and the secrets."""
+        cfg = self.settings()
+        if cfg is not self.cfg:
+            self.cfg, self.cache, self.cached_at = cfg, {}, None
 
     def _bot(self) -> Optional[Store]:
         if self.store is None and Path(self.cfg.db_path).is_file():
@@ -84,6 +119,7 @@ class Dash:
 
     def version(self) -> Dict[str, Any]:
         with self.lock:
+            self._refresh()
             store, feed = self._bot(), self._feed()
             bot = store.data_version() if store else None
             if store is not None and bot != self.begun_at:
@@ -93,6 +129,7 @@ class Dash:
 
     def view(self, name: str, mode: str) -> Dict[str, Any]:
         with self.lock:
+            self._refresh()
             store = self._bot()
             if store is None:
                 raise NoDatabase()
@@ -171,9 +208,11 @@ def make_handler(dash: Dash, static: Path):
     return Handler
 
 
-def make_server(cfg: Settings, static: Path = STATIC, clock: Callable[[], float] = time.time) -> ThreadingHTTPServer:
-    """Listening on 127.0.0.1:DASH_PORT (raises OSError when the port is taken). Port 0 picks a free one (tests)."""
-    server = ThreadingHTTPServer(("127.0.0.1", cfg.dash_port), make_handler(Dash(cfg, clock), static))
+def make_server(cfg: Settings, static: Path = STATIC, clock: Callable[[], float] = time.time,
+                settings: Optional[Callable[[], Settings]] = None) -> ThreadingHTTPServer:
+    """Listening on 127.0.0.1:DASH_PORT (raises OSError when the port is taken). Port 0 picks a free one (tests).
+    `settings`: where to read the current settings from (settings_from_env); `cfg` throughout without it."""
+    server = ThreadingHTTPServer(("127.0.0.1", int(cfg.dash_port)), make_handler(Dash(cfg, clock, settings), static))
     server.daemon_threads = True
     return server
 

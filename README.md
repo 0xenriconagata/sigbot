@@ -124,7 +124,7 @@ Live trading sends real orders with your tournament balance, from the server onl
    towards real money since Oct 1, which is what the fair-value trades need.
 2. On the tournament site create a new API key with the **read and trade** scopes (My Profile -> API Keys). In
    `/opt/sigbot/.env` replace `SIG_API_KEY` with it and set `STAGE=live10`, then
-   `systemctl restart sigbot sigbot-feed` (both read the key).
+   `systemctl restart sigbot sigbot-feed` (both read the key; the dashboard notices the change by itself).
    Telegram's start message now says `LIVE stage=live10`. Then revoke the old read-only key on the site.
 3. Moving up: when `sigbot gate` shows the next gate OPEN (live40: 3 clean days in live10, live P&L >= 0 and the
    gap study; live80: the same in live40, from Nov 1), set `STAGE` to it and restart. A gate is checked once, when
@@ -181,6 +181,7 @@ your PC, change the first number (`-L 8081:127.0.0.1:8080`, then http://localhos
 
 - To see it on your PC without the bot: `.venv/Scripts/python tests/dash_demo.py`, then http://localhost:8765
   (made-up records).
+- It reads `.env` again whenever the file changes (a new key or stage), so it needs no restart for that.
 - `DASH_PORT` changes the server's port (1024–65535). The dashboard checks it when it starts, so it never stops the
   bot; a bad value stops the dashboard (exit code 2).
 - To do without it: `systemctl disable --now sigbot-dash`. The bot runs the same without it.

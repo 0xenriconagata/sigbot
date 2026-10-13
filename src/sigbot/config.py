@@ -36,8 +36,9 @@ class Settings:
     feed_log_path: Path = Path("data/feed.log")
     feed_check_s: float = 120.0  # compare the feed's books with the REST prices this often
     feed_keep_days: float = 14.0  # recordings older than this are deleted
-    # the dashboard (`sigbot dash`, its own service): its port, on 127.0.0.1 only
-    dash_port: int = 8080
+    # the dashboard (`sigbot dash`, its own service): its port, on 127.0.0.1 only. Kept as text: only check_dash
+    # reads it as a number, so no DASH_PORT value can stop the trader
+    dash_port: str = "8080"
     db_path: Path = Path("data/sigbot.db")
     mapping_path: Path = Path("data/mapping.csv")
     log_path: Path = Path("data/sigbot.log")
@@ -195,5 +196,9 @@ def check_feed(s: Settings) -> None:
 
 def check_dash(s: Settings) -> None:
     """The dashboard's own setting, checked when `sigbot dash` starts and never for the trader."""
-    if not 1024 <= s.dash_port <= 65535:
-        raise ConfigError(f"DASH_PORT must be between 1024 and 65535, not {s.dash_port!r}")
+    try:
+        port = int(s.dash_port)
+    except (TypeError, ValueError):
+        port = 0
+    if not 1024 <= port <= 65535:
+        raise ConfigError(f"DASH_PORT must be a whole number between 1024 and 65535, not {s.dash_port!r}")

@@ -83,9 +83,15 @@ def test_feed_settings_and_the_shared_budget():
 
 def test_dash_port_is_checked_only_by_the_dashboard():
     s = load_settings({**BASE, "DASH_PORT": "80"})  # the trader still starts with it
-    assert s.dash_port == 80 and load_settings(BASE).dash_port == 8080
+    assert s.dash_port == "80" and load_settings(BASE).dash_port == "8080"
     with pytest.raises(ConfigError, match="DASH_PORT"):
         check_dash(s)
     with pytest.raises(ConfigError, match="DASH_PORT"):
         check_dash(replace(s, dash_port=65536))
     check_dash(replace(s, dash_port=8080))
+
+
+def test_a_dash_port_that_is_not_a_number_never_stops_the_trader():
+    s = load_settings({**BASE, "DASH_PORT": "8o80"})  # the trader loads its settings as usual
+    with pytest.raises(ConfigError, match="DASH_PORT"):
+        check_dash(s)

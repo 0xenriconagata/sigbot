@@ -1,6 +1,7 @@
 import hashlib
 import http.client
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -169,3 +170,41 @@ def test_numbers_json_cannot_carry_become_null():
                                       ("evil.example:8080", False)])
 def test_host_names(host, ok):
     assert dash_server.host_is_local(host) is ok
+
+
+def test_settings_follow_the_env_file(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("SIG_API_KEY=old-key-0123456789\nTOURNAMENT_SLUG=t\n")
+    base = load_settings(env_file=str(env))
+    current = dash_server.settings_from_env(base, env)
+    assert current() is base
+    env.write_text("SIG_API_KEY=new-key-0123456789\nTOURNAMENT_SLUG=t\nSTAGE=live10\n")
+    st = env.stat()
+    os.utime(env, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    assert (current().stage, current().sig_api_key) == ("live10", "new-key-0123456789")
+    env.write_text("SIG_API_KEY=new-key-0123456789\nTOURNAMENT_SLUG=t\nSTAGE=bogus\n")
+    os.utime(env, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000_000))
+    assert current().stage == "live10"  # a .env that does not load keeps the last good settings
+
+
+def test_the_page_follows_new_settings_without_a_restart(tmp_path):
+    secret = "new-telegram-token-0123456789"
+    cfg = replace(CFG, db_path=tmp_path / "sigbot.db", feed_db_path=tmp_path / "feed.db", dash_port=0,
+                  kill_file=tmp_path / "KILL")
+    Store(cfg.db_path).record_event(time.time() - 5, "error", "crash", f"HTTPError: /bot{secret}/getUpdates")
+    now = [cfg]
+    server = dash_server.make_server(cfg, tmp_path, settings=lambda: now[0])
+    stop = threading.Event()
+    t = threading.Thread(target=dash_server.serve, args=(server, stop), daemon=True)
+    t.start()
+    try:
+        port = server.server_address[1]
+        first = answer(port, "/api/overview?mode=paper")["health"]
+        assert first["gate"]["stage"] == "live10"
+        now[0] = replace(cfg, telegram_token=secret, stage="live10")  # the owner rotated the token, went live
+        again = answer(port, "/api/overview?mode=paper")["health"]  # the bot's database did not change
+        assert secret not in json.dumps(again) and again["gate"]["stage"] == "live10"
+        assert again["events"][0]["message"] == "HTTPError: /bot<secret>/getUpdates"
+    finally:
+        stop.set()
+        t.join(5)

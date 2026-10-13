@@ -365,7 +365,7 @@ def cmd_dash(cfg: Settings) -> int:
     check_dash(cfg)  # a ConfigError is exit 2: systemd leaves the dashboard stopped, the bot runs on
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     try:
-        server = dash_server.make_server(cfg)
+        server = dash_server.make_server(cfg, settings=dash_server.settings_from_env(cfg))
     except OSError as e:
         print(f"sigbot dash could not listen on 127.0.0.1:{cfg.dash_port}: {type(e).__name__} (another dashboard "
               "running? DASH_PORT picks another port)")
