@@ -9,13 +9,19 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from .config import Settings
 from .ledger import Ledger
 from .ledger_types import Holding
 from .sig.models import Quote
 from .store import Store
+
+
+def locked_profit(legs: List[Holding]) -> Tuple[float, float]:
+    """(sets, profit) of a held basket: NO on every leg pays legs − 1 per complete set, against what all legs cost."""
+    sets = min(h.qty for h in legs)
+    return sets, sets * (len(legs) - 1) - sum(h.cost for h in legs)
 
 
 @dataclass
@@ -61,8 +67,7 @@ def practice_results(store: Store, cfg: Settings) -> PracticeResults:
     locked = {False: 0.0, True: 0.0}
     lines = []
     for race, legs in sorted(baskets.items()):
-        sets = min(h.qty for h in legs)
-        profit = sets * (len(legs) - 1) - sum(h.cost for h in legs)  # NO on every leg pays legs − 1 per set
+        sets, profit = locked_profit(legs)
         bad = any(tainted.get(h.key, False) for h in legs)
         locked[bad] += profit
         lines.append(f"  {race}: {sets:.0f} sets, {profit:+,.0f} locked{' (contested)' if bad else ''}")
@@ -103,7 +108,7 @@ def live_pnl(store: Store) -> float:
         px = Quote(h.exchange_id, "", *row).exit_price(h.side) if row else None
         total += h.qty * px - h.cost if px is not None else 0.0
     for legs in baskets.values():
-        total += min(h.qty for h in legs) * (len(legs) - 1) - sum(h.cost for h in legs)  # NO on every leg: k-1
+        total += locked_profit(legs)[1]
     return total
 
 
