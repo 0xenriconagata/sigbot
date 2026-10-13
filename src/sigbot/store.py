@@ -35,8 +35,24 @@ CREATE TABLE IF NOT EXISTS live_orders (key TEXT PRIMARY KEY, order_id TEXT, str
 """
 
 
+def connect_read_only(path: Path, timeout: float = 1.0) -> sqlite3.Connection:
+    """An existing database opened with SQLite's read-only mode: every write is refused and the file is never
+    created. (To read a WAL database SQLite may create its -wal and -shm files beside it; the file itself stays
+    untouched.) `timeout`: how long a read waits for a busy database."""
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"no database at {path}")
+    return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=timeout, check_same_thread=False)
+
+
 class Store:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, read_only: bool = False):
+        self._lock = threading.Lock()
+        self._last_sig: Dict[str, Tuple] = {}
+        self._last_ref: Dict[str, Tuple] = {}
+        if read_only:  # a reader that must never change the bot's records (the dashboard): no schema, no writes
+            self.db = connect_read_only(Path(path))
+            return
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path), check_same_thread=False)
@@ -45,9 +61,16 @@ class Store:
         if "fill_ts" not in [r[1] for r in self.db.execute("PRAGMA table_info(paper_checks)")]:
             with self.db:  # a database made before checks named their fill
                 self.db.execute("ALTER TABLE paper_checks ADD COLUMN fill_ts REAL")
-        self._lock = threading.Lock()
-        self._last_sig: Dict[str, Tuple] = {}
-        self._last_ref: Dict[str, Tuple] = {}
+
+    @classmethod
+    def read_only(cls, path: Path) -> "Store":
+        """The bot's database for a reader that must never change it: see connect_read_only."""
+        return cls(path, read_only=True)
+
+    def data_version(self) -> int:
+        """SQLite's change counter for this connection: it moves when another connection (the bot) commits."""
+        with self._lock:
+            return int(self.db.execute("PRAGMA data_version").fetchone()[0])
 
     def _write(self, sql: str, rows: Iterable[Tuple]) -> None:
         rows = list(rows)
@@ -255,3 +278,10 @@ class Store:
             row = self.db.execute("SELECT ts, cash, equity FROM equity WHERE mode=? ORDER BY ts DESC LIMIT 1",
                                   (mode,)).fetchone()
         return None if row is None else (float(row[0]), float(row[1]), float(row[2]))
+
+    def equity_series(self, mode: str, since: float = float("-inf")) -> List[Tuple[float, float]]:
+        """(ts, equity) of every heartbeat in `mode` at or after `since`, oldest first."""
+        with self._lock:
+            rows = self.db.execute("SELECT ts, equity FROM equity WHERE mode=? AND ts>=? ORDER BY ts, rowid",
+                                   (mode, since)).fetchall()
+        return [(float(t), float(e)) for t, e in rows]

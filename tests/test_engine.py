@@ -1,3 +1,5 @@
+import json
+import sqlite3
 import threading
 from dataclasses import replace
 
@@ -455,3 +457,24 @@ def test_a_price_stop_blocks_new_entries_in_that_race_for_the_cooldown(world):
     now[0] = stopped_at + cooldown + 15
     fresh_refs(refs, now)
     assert [f.reason for f in restarted.tick()] == ["conv-entry"]
+
+
+def test_each_cycle_saves_the_status_the_dashboard_reads(world):
+    engine, api, ledger, now, refs = world
+    engine.tick()
+    assert json.loads(ledger.store.get_kv("status:paper")) == {"ts": now[0], "stage": "paper", "loss_stopped": False}
+
+
+def test_a_status_that_cannot_be_saved_does_not_stop_the_cycle(world, monkeypatch):
+    engine, api, ledger, now, refs = world
+    real = ledger.store.set_kv
+
+    def failing(key, value):
+        if key.startswith("status:"):
+            raise sqlite3.OperationalError("disk I/O error")
+        real(key, value)
+
+    monkeypatch.setattr(ledger.store, "set_kv", failing)
+    fills = engine.tick()
+    assert [f.reason for f in fills] == ["conv-entry"] and engine.last_tick == now[0]
+    assert ledger.store.get_kv("status:paper") is None

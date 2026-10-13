@@ -457,6 +457,7 @@ class Engine:
         self._problems(now)
         self._report(now, late + fills, notes, risk_equity)
         self.last_tick = now
+        self._save_status(now)
         return late + fills
 
     def _roll_day(self, now: float, equity: float) -> None:
@@ -504,6 +505,15 @@ class Engine:
         if now >= self._next_equity:
             self.store.record_equity(now, self.executor.mode, self.ledger.cash, self.equity() - self.ledger.cash)
             self._next_equity = now + EQUITY_EVERY
+
+    def _save_status(self, now: float) -> None:
+        """What the dashboard shows as the bot's state (Plan 2c): this cycle's time, the stage and the loss stop.
+        Never raises: the dashboard must not be able to stop or fail a cycle."""
+        try:
+            self.store.set_kv(f"status:{self.executor.mode}",
+                              json.dumps({"ts": now, "stage": self.cfg.stage, "loss_stopped": self.loss_stopped}))
+        except Exception as e:  # noqa: BLE001 - logged; the next cycle tries again
+            log.warning("status for the dashboard not saved: %s: %s", type(e).__name__, e)
 
     def status_text(self) -> str:
         age = "never" if self.last_tick is None else f"{self.clock() - self.last_tick:.0f}s ago"
