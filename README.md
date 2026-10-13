@@ -212,3 +212,7 @@ your PC, change the first number (`-L 8081:127.0.0.1:8080`, then http://localhos
 
 Senate cross-check data: [DeFi Rate](https://defirate.com/odds/2026-midterms/). Reference prices: Kalshi and
 Polymarket public market data.
+
+## License
+
+MIT: see [LICENSE](LICENSE).
