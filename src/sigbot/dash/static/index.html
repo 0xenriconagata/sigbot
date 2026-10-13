@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sigbot dashboard</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <strong class="name">sigbot</strong>
+    <span id="bot" class="pill">connecting…</span>
+    <span id="stage" class="pill"></span>
+    <span id="feed" class="pill"></span>
+    <span id="flags"></span>
+    <span class="grow"></span>
+    <div class="switch" role="group" aria-label="Which records">
+      <button type="button" data-mode="live" aria-pressed="false">Live</button>
+      <button type="button" data-mode="paper" aria-pressed="false">Practice</button>
+    </div>
+    <span id="updated" class="muted"></span>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button type="button" role="tab" data-tab="overview" aria-selected="true">Overview</button>
+    <button type="button" role="tab" data-tab="trades" aria-selected="false">Trades</button>
+    <button type="button" role="tab" data-tab="results" aria-selected="false">Results</button>
+  </nav>
+  <div id="banner" class="banner" role="status" hidden></div>
+</header>
+<main>
+  <section id="tab-overview">
+    <div id="tiles" class="tiles"></div>
+    <div class="card">
+      <div class="card-head">
+        <h2>Account value</h2>
+        <div class="ranges" role="group" aria-label="Time range">
+          <button type="button" data-range="1d" aria-pressed="false">1 day</button>
+          <button type="button" data-range="7d" aria-pressed="true">7 days</button>
+          <button type="button" data-range="all" aria-pressed="false">All</button>
+        </div>
+      </div>
+      <div id="equity-chart" class="chart"></div>
+      <details><summary>Numbers</summary><div id="equity-table"></div></details>
+    </div>
+    <div class="card"><h2>Open positions</h2><div id="positions"></div></div>
+    <div class="card"><h2>Latest trades</h2><div id="recent"></div></div>
+    <div class="pair">
+      <div class="card"><h2>Profit by strategy</h2><div id="strategies"></div></div>
+      <div class="card"><h2>Health</h2><div id="health"></div></div>
+    </div>
+  </section>
+  <section id="tab-trades" hidden>
+    <div class="card">
+      <div class="filters">
+        <label>Race <select id="f-race"></select></label>
+        <label>Strategy <select id="f-strategy"></select></label>
+        <label>Why <select id="f-reason"></select></label>
+        <label>From <input id="f-from" type="date"></label>
+      </div>
+      <p id="trades-count" class="muted"></p>
+      <div id="trades-table"></div>
+    </div>
+  </section>
+  <section id="tab-results" hidden>
+    <div class="card">
+      <h2>Realized profit per day (UTC)</h2>
+      <div id="days-legend" class="legend"></div>
+      <div id="days-chart" class="chart"></div>
+      <details><summary>Numbers</summary><div id="days-table"></div></details>
+    </div>
+    <div class="pair">
+      <div class="card"><h2>Totals</h2><div id="totals"></div></div>
+      <div class="card"><h2>Fair-value round trips</h2><div id="trip-stats"></div></div>
+    </div>
+    <div class="card"><h2>Round trips, newest first</h2><div id="trips"></div></div>
+    <div class="card"><h2>Baskets held</h2><div id="baskets"></div></div>
+  </section>
+</main>
+</body>
+</html>
