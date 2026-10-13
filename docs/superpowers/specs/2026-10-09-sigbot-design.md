@@ -39,9 +39,11 @@ confirms which host answers).
   cannot afford one share is rejected; a sell beyond the holding is converted to its complement buy; a balance drop
   shrinks resting buys. `tournamentId` goes on every call. The built-in relationship/arbitrage endpoints are empty for
   this tournament.
-- Realtime: `POST /realtime/token` opens Supabase private channels; `tournament:{id}:markets` pushes every changed
-  book in one-second batches, and open connections do not count against the read budget. The feed has no replay:
-  REST reconciliation is required after every gap or reconnect.
+- Realtime: `POST /realtime/token` (one write) returns a 3-hour token plus the server URL and anon key for Supabase
+  private channels; `tournament:{id}:markets` pushes, in one-second batches, the full versioned book (`asOf`) of
+  every exchange that changed, and open connections do not count against the read budget. The feed has no replay:
+  per-market revisions reveal gaps, and REST reconciliation is required after every gap or reconnect and
+  periodically. Plan 2b records it (`sigbot feed`, `data/feed.db`).
 - Leaderboard ROI is period profit ÷ traded volume (bid + ask notional, so a round trip counts twice). Win rate
   counts resolved markets only. The Smart Score is time-decayed and the elite cut has minimum trade-count and stake
   thresholds; its component weights are not exposed, but `GET /tournaments/{slug}/me/smart-score` returns the
@@ -252,7 +254,8 @@ The live executor (Plan 2) slots in without touching the strategies.
 |---|---|---|
 | 1. Practice mode | Everything in §5 + deploy + Telegram; runs 24/7 in practice | Oct 10–12 |
 | 2. Live trading | Live executor (multi-leg baskets, repairs, expiries, canonical-response handling), reconciliation every 60 s, cash sync, start-up cancel-all, stage gating, history-based go/no-go (the realtime-client prototype moved to its own plan, 2b, so live trading is not held up by it) | Oct 13–18 |
-| 3. Election night | §3.3 on the realtime feed; rehearsal on recorded data | Oct 19–28 |
+| 2b. Realtime feed | `sigbot feed` as its own service: the private markets topic, revision gaps, versioned books, REST checks, recordings and `feed-report` (recording only; the bot does not use it yet) | Oct 13–18, beside live10 |
+| 3. Election night | §3.3 on the realtime feed (2b's client inside the bot); rehearsal on 2b's recordings | Oct 19–28 |
 | Freeze | Rehearsal only; fixes but no features | Oct 29 – Nov 2 |
 
 The timeline has no slack; the riskiest unbuilt piece is the realtime client, so it is prototyped during the practice

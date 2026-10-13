@@ -33,6 +33,8 @@ cp .env.example .env              # once only (it would overwrite your .env); fi
 .venv/Scripts/sigbot analyze      # how often/fast tournament prices closed gaps to real money
 .venv/Scripts/sigbot gate         # is the next stage open? the evidence, check by check
 .venv/Scripts/sigbot history      # the gap study on hourly history since Oct 1 (about 10 minutes)
+.venv/Scripts/sigbot feed         # the realtime feed recorder (Ctrl+C to stop; on a server it is its own service)
+.venv/Scripts/sigbot feed-report  # what the feed has recorded, and whether it is ready for election night
 .venv/Scripts/python -m pytest    # tests
 ```
 
@@ -78,14 +80,15 @@ complete Predictions Cup registration (state/territory). `sigbot check` tells yo
    sudo -u sigbot .venv/bin/sigbot check
    sudo -u sigbot .venv/bin/sigbot map
    sudo -u sigbot .venv/bin/sigbot verify-map
-   systemctl start sigbot && journalctl -u sigbot -f
+   systemctl start sigbot sigbot-feed && journalctl -u sigbot -f
    ```
    If `verify-map` flags a race, fix its row in `/opt/sigbot/data/mapping.csv` (the right ticker or token with
    `status=manual`, or `status=off` to drop that source) before `systemctl start sigbot`.
-7. Updating later: repeat steps 2–3. The install stops the bot, replaces the code and starts it again; a bot you
-   disabled (`systemctl disable sigbot`) stays stopped. Your `.env` and `data/` (database, mapping, KILL file) are
-   never overwritten. If the install stops with an error, the bot stays stopped: fix the cause and run it again
-   (or `systemctl start sigbot`).
+7. Updating later: repeat steps 2–3. The install stops both services (the bot and the feed recorder, see
+   [Realtime feed](#realtime-feed-recording-only)), replaces the code and starts them again; a service you disabled
+   (`systemctl disable sigbot`) stays stopped. Your `.env` and `data/` (databases, mapping, KILL file) are never
+   overwritten. If the install stops with an error, both stay stopped: fix the cause and run it again (or
+   `systemctl start sigbot sigbot-feed`).
 
 ### Day to day on the server
 
@@ -98,6 +101,8 @@ journalctl -u sigbot -n 100 --no-pager     # recent log (also in /opt/sigbot/dat
 cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot report
 cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot analyze
 cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot gate
+systemctl status sigbot-feed --no-pager    # the feed recorder running?
+cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot feed-report
 du -sh /opt/sigbot/data; df -h /           # disk used by the database and logs; space left on the disk
 ```
 
@@ -116,7 +121,8 @@ Live trading sends real orders with your tournament balance, from the server onl
    `gate` must say `Gate for live10: OPEN`. `history` shows whether the tournament's prices have been moving
    towards real money since Oct 1, which is what the fair-value trades need.
 2. On the tournament site create a new API key with the **read and trade** scopes (My Profile -> API Keys). In
-   `/opt/sigbot/.env` replace `SIG_API_KEY` with it and set `STAGE=live10`, then `systemctl restart sigbot`.
+   `/opt/sigbot/.env` replace `SIG_API_KEY` with it and set `STAGE=live10`, then
+   `systemctl restart sigbot sigbot-feed` (both read the key).
    Telegram's start message now says `LIVE stage=live10`. Then revoke the old read-only key on the site.
 3. Moving up: when `sigbot gate` shows the next gate OPEN (live40: 3 clean days in live10, live P&L >= 0 and the
    gap study; live80: the same in live40, from Nov 1), set `STAGE` to it and restart. A gate is checked once, when
@@ -136,6 +142,22 @@ What changes once it is live:
   extra shares are sold and you get a message.
 - Do not switch back to `STAGE=paper` while live positions are open: practice mode does not manage them. To stop
   trading, send `/stop` (exits go on) and let the positions close.
+
+## Realtime feed (recording only)
+
+A second service, `sigbot-feed`, keeps the tournament's realtime feed open. The feed carries every market's book,
+pushed within about a second of each change. The service checks it against the REST prices every 2 minutes and
+records what it sees in `data/feed.db`. It never trades, and the bot does not use it yet: it is the groundwork for
+election night, when polling every 15 seconds is too slow. `sigbot feed-report` shows how reliable and fast the
+feed has been, and whether it is ready for election night.
+
+- It has its own share of the account's API budget: 10 reads and 2 writes a minute (`FEED_READ_BUDGET`,
+  `FEED_WRITE_BUDGET`). With the bot's they may not exceed 90 and 28. Its token costs one write every ~3 hours.
+- Both services read the same `.env`. After changing it (a new key), restart both:
+  `systemctl restart sigbot sigbot-feed`. A key the feed cannot use stops it (exit code 2) until then.
+- Recordings older than 14 days are deleted (`FEED_KEEP_DAYS`). With less than 2 GB free on the disk it stops
+  recording books and trades.
+- To do without it: `systemctl disable --now sigbot-feed`. The bot runs the same without it.
 
 ## Telegram (alerts + remote control)
 

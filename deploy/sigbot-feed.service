@@ -1,0 +1,27 @@
+[Unit]
+Description=sigbot feed - realtime feed recorder (never trades)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sigbot
+WorkingDirectory=/opt/sigbot
+ExecStart=/opt/sigbot/.venv/bin/sigbot feed
+Restart=always
+RestartSec=30
+# Exit code 2 is a key problem or a configuration error: restarting cannot fix it, so stay stopped
+RestartPreventExitStatus=2
+Environment=PYTHONUNBUFFERED=1
+# A recorder must never starve the trader on a small server
+MemoryMax=300M
+# The process holds an API key: no new privileges, read-only system, writes only under data/, private files
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/sigbot/data
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
