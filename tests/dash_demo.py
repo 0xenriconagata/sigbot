@@ -50,6 +50,11 @@ def _trades(store: Store, led: Ledger, mode: str, t0: float, now: float, rnd: ra
             store.record_sig_quotes(now - 30, [Quote(ex, "m", round(buy + 0.02, 3), round(buy + 0.04, 3), None)])
     for ex, px in ((f"{mode}-oh-d", 0.31), (f"{mode}-oh-r", 0.33), (f"{mode}-oh-i", 0.32)):
         led.apply(Fill(now - 5 * 3600, mode, "arb", "S-OH", ex, "no", "buy", 400, px, "arb-entry"))
+    for race, ex, px, fair in (("G-NY", f"{mode}-ny", 0.91, 0.955), ("S-SC", f"{mode}-sc", 0.88, 0.92)):
+        led.apply(Fill(now - 3 * 3600, mode, "fav", race, ex, "yes", "buy", 600, px, "fav-entry", None, fair))
+        store.record_sig_quotes(now - 30, [Quote(ex, "m", round(px - 0.01, 3), px, None)])
+    led.apply(Fill(now - 3600, mode, "fav", "S-TN", f"{mode}-tn", "no", "buy", 300, 0.93, "fav-entry", None, 0.96))
+    led.apply(Fill(now - 600, mode, "fav", "S-TN", f"{mode}-tn", "no", "sell", 300, 0.96, "fav-exit"))
 
 
 def build(folder: Path, now: float) -> None:

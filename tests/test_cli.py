@@ -267,3 +267,13 @@ def test_dash_says_when_its_port_is_taken(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli.dash_server, "make_server", taken)
     assert cli.cmd_dash(cfg(tmp_path)) == 1
     assert "could not listen on 127.0.0.1:8080" in capsys.readouterr().out
+
+
+def test_report_shows_the_favourites_and_what_they_should_pay(tmp_path, capsys):
+    c = cfg(tmp_path)
+    led = Ledger(Store(c.db_path), "paper", c.paper_start_cash)
+    led.apply(Fill(1, "paper", "fav", "S-TX", "d", "yes", "buy", 1000, 0.91, "fav-entry", None, 0.955))
+    led.apply(Fill(2, "paper", "fav", "G-NY", "n", "no", "buy", 500, 0.90, "fav-entry", None, 0.94))
+    assert cli.cmd_report(c) == 0
+    out = capsys.readouterr().out
+    assert "Favourites held to settlement: 2 races, cost 1,360, expected at settlement +65" in out

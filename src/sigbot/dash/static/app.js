@@ -5,10 +5,13 @@
 
 const POLL_MS = 2000;
 const REFRESH_MS = 30000;
-const LABELS = {arb: "Baskets", conv: "Fair value"};
+const LABELS = {arb: "Baskets", fav: "Favourites", conv: "Fair value"};
+const KEYS = ["arb", "fav", "conv"];
+const OPEN_NOTE = {arb: "locked in held baskets", fav: "held to settlement, at the bid", conv: "open positions"};
 const REASONS = {
   "arb-entry": "basket entry", "arb-exit": "basket exit", "arb-repair": "basket repair",
-  "arb-unwind": "basket unwind", "conv-entry": "fair-value entry", "conv-half": "fair-value half exit",
+  "arb-unwind": "basket unwind", "fav-entry": "favourite entry", "fav-exit": "favourite exit",
+  "fav-stop": "favourite stop", "conv-entry": "fair-value entry", "conv-half": "fair-value half exit",
   "conv-exit": "fair-value exit", "conv-stop": "fair-value stop", "conv-time": "fair-value time limit",
 };
 const RANGES = {"1d": 86400, "7d": 7 * 86400, all: Infinity};
@@ -183,8 +186,9 @@ const ORDER_COLS = [
 const DAY_COLS = [
   {label: "Day", get: (r) => r.day},
   {label: "Baskets", num: true, cls: (r) => tone(r.arb), get: (r) => signed(r.arb)},
+  {label: "Favourites", num: true, cls: (r) => tone(r.fav), get: (r) => signed(r.fav)},
   {label: "Fair value", num: true, cls: (r) => tone(r.conv), get: (r) => signed(r.conv)},
-  {label: "Total", num: true, cls: (r) => tone(r.arb + r.conv), get: (r) => signed(r.arb + r.conv)},
+  {label: "Total", num: true, cls: (r) => tone(r.arb + r.fav + r.conv), get: (r) => signed(r.arb + r.fav + r.conv)},
 ];
 const TRIP_COLS = [
   {label: "Opened", get: (t) => stamp(t.opened)},
@@ -275,7 +279,7 @@ function dayChart(el, days) {
     el.innerHTML = `<p class="empty">No realized profit yet.</p>`;
     return;
   }
-  const W = 800, H = 220, L = 64, R = 12, T = 12, B = 26, keys = ["arb", "conv"];
+  const W = 800, H = 220, L = 64, R = 12, T = 12, B = 26, keys = KEYS;
   const vals = days.flatMap((d) => keys.map((k) => d[k] || 0));
   let lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
   if (hi - lo < 1) hi = lo + 1;
@@ -283,7 +287,7 @@ function dayChart(el, days) {
   if (lo < 0) lo -= pad;
   hi += pad;
   const Y = (v) => T + (hi - v) / (hi - lo) * (H - T - B);
-  const band = (W - L - R) / days.length, bw = Math.max(2, Math.min(24, band * 0.4));
+  const band = (W - L - R) / days.length, bw = Math.max(2, Math.min(24, band * 0.8 / keys.length));
   const every = Math.ceil(days.length / 10);
   let svg = niceTicks(lo, hi, 4).map((v) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}"/>`
     + `<text class="axis" x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${esc(num(v))}</text>`).join("");
@@ -291,7 +295,7 @@ function dayChart(el, days) {
     const cx = L + band * (i + 0.5);
     keys.forEach((k, j) => {
       const v = d[k] || 0, y = Math.min(Y(v), Y(0)), h = Math.max(v ? 1 : 0, Math.abs(Y(v) - Y(0)));
-      const x = j === 0 ? cx - bw - 1 : cx + 1;  // a 2 px gap between the pair
+      const x = cx - (keys.length * bw + (keys.length - 1) * 2) / 2 + j * (bw + 2);  // 2 px gaps between the bars
       svg += `<rect class="s-${k}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" `
         + `height="${h.toFixed(1)}" rx="2"><title>${esc(d.day)} · ${LABELS[k]}: ${esc(signed(v))}</title></rect>`;
     });
@@ -325,13 +329,14 @@ function tripLine(t) {
 }
 
 function strategies(s, trips) {
-  const rows = ["arb", "conv"].map((k) => ({k, ...s[k], total: s[k].realized + s[k].open}));
+  const rows = KEYS.map((k) => ({k, ...s[k], total: s[k].realized + s[k].open}));
   const max = Math.max(1, ...rows.map((r) => Math.abs(r.total)));
   return rows.map((r) => `<div class="hbar"><span>${LABELS[r.k]}</span><span class="${tone(r.total)}">`
     + `${signed(r.total)}</span></div><svg class="track" viewBox="0 0 100 8" preserveAspectRatio="none" `
     + `aria-hidden="true"><rect class="track-bg" width="100" height="8" rx="2"/><rect class="s-${r.k}" `
     + `width="${(Math.abs(r.total) / max * 100).toFixed(1)}" height="8" rx="2"/></svg><div class="note">realized `
-    + `${signed(r.realized)} · ${r.k === "arb" ? "locked in held baskets" : "open positions"} ${signed(r.open)}</div>`
+    + `${signed(r.realized)} · ${OPEN_NOTE[r.k]} ${signed(r.open)}`
+    + (r.k === "fav" ? ` · expected at settlement ${signed(r.expected)}` : "") + `</div>`
   ).join("") + (failed(trips) || `<p class="note">${tripLine(trips)}</p>`);
 }
 
@@ -412,7 +417,7 @@ function renderTrades(d) {
 
 function totals(d) {
   const r = d.realized, p = d.practice, l = d.live;
-  const lines = [`Realized: baskets ${signed(r.arb)} · fair value ${signed(r.conv)}`];
+  const lines = [`Realized: baskets ${signed(r.arb)} · favourites ${signed(r.fav)} · fair value ${signed(r.conv)}`];
   if (p && p.error) lines.push(`Practice figures unavailable (${esc(p.error)})`);
   else if (p) {
     lines.push(`Round trips: uncontested ${signed(p.trips.uncontested)} · contested ${signed(p.trips.contested)}`);
@@ -431,7 +436,7 @@ function totals(d) {
 }
 
 function renderResults(d) {
-  $("#days-legend").innerHTML = ["arb", "conv"].map((k) =>
+  $("#days-legend").innerHTML = KEYS.map((k) =>
     `<span><span class="swatch s-${k}"></span>${LABELS[k]}</span>`).join("");
   dayChart($("#days-chart"), d.days);
   $("#days-table").innerHTML = table(DAY_COLS, d.days.slice().reverse(), "No realized profit yet.");

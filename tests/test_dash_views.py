@@ -69,9 +69,9 @@ def test_profit_per_utc_day_and_strategy():
     led.apply(fill(DAY1 - 1, "conv", "S-TX", "d", "yes", "sell", 50, 0.60, "conv-half"))  # 23:59:59 the day before
     led.apply(fill(DAY1, "conv", "S-TX", "d", "yes", "sell", 50, 0.40, "conv-stop"))  # 00:00:00
     r = views.results_view(store, CFG, "paper", DAY1 + 10)
-    assert r["days"] == [{"day": "2026-10-11", "arb": 0.0, "conv": pytest.approx(5.0)},
-                         {"day": "2026-10-12", "arb": 0.0, "conv": pytest.approx(-5.0)}]
-    assert r["realized"] == {"arb": 0.0, "conv": pytest.approx(0.0)} and r["live"] is None
+    assert r["days"] == [{"day": "2026-10-11", "arb": 0.0, "fav": 0.0, "conv": pytest.approx(5.0)},
+                         {"day": "2026-10-12", "arb": 0.0, "fav": 0.0, "conv": pytest.approx(-5.0)}]
+    assert r["realized"] == {"arb": 0.0, "fav": 0.0, "conv": pytest.approx(0.0)} and r["live"] is None
     assert r["practice"]["checked"] == 0 and r["practice"]["uncontested_pnl"] == pytest.approx(0.0)
 
 
@@ -273,3 +273,12 @@ def test_one_failing_section_leaves_the_rest_of_the_overview(monkeypatch):
     o = views.overview(store, CFG, "paper", DAY1 + 10)
     assert o["positions"] == {"error": "RuntimeError"}
     assert o["account"]["at_work"] == pytest.approx(500) and len(o["recent"]) == 1 and o["smart_score"] is None
+
+
+def test_favourites_show_at_the_bid_and_at_what_they_should_pay():
+    store, led = book("live", 0.0)
+    led.apply(fill(DAY1, "fav", "S-TX", "d", "yes", "buy", 1000, 0.91, "fav-entry", mode="live", fair=0.955))
+    store.record_sig_quotes(DAY1, [Quote("d", "m", 0.90, 0.91, None)])
+    s = views.overview(store, replace(CFG, stage="live10"), "live", DAY1 + 10)["strategies"]
+    assert s["fav"] == {"realized": 0.0, "open": pytest.approx(-10.0), "expected": pytest.approx(45.0)}
+    assert sum(v["realized"] + v["open"] for v in s.values()) == pytest.approx(live_pnl(store))

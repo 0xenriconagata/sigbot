@@ -24,6 +24,20 @@ def locked_profit(legs: List[Holding]) -> Tuple[float, float]:
     return sets, sets * (len(legs) - 1) - sum(h.cost for h in legs)
 
 
+def expected_at_settlement(holdings: List[Holding]) -> float:
+    """What the favourites held should pay at settlement beyond their cost, if the fair values they were bought at
+    are right (marked at the bid they look worse: the spread and the bias they are held through)."""
+    return sum(h.qty * h.fair_entry - h.cost for h in holdings if h.strategy == "fav" and h.fair_entry is not None)
+
+
+def favourites_line(holdings: List[Holding]) -> Optional[str]:
+    favs = [h for h in holdings if h.strategy == "fav"]
+    if not favs:
+        return None
+    return (f"Favourites held to settlement: {len(favs)} races, cost {sum(h.cost for h in favs):,.0f}, expected at "
+            f"settlement {expected_at_settlement(favs):+,.0f} (at the fair values they were bought at)")
+
+
 @dataclass
 class PracticeResults:
     cash: float

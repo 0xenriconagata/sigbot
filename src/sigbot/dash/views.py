@@ -21,7 +21,7 @@ from ..feed.report import READY_FRESH_S
 from ..ledger import Ledger, value_of
 from ..ledger_types import Holding
 from ..reconcile import EXTERNAL_KEY
-from ..report import live_pnl, locked_profit, practice_results
+from ..report import expected_at_settlement, live_pnl, locked_profit, practice_results
 from ..sig.models import Quote
 from ..store import Store
 
@@ -95,7 +95,7 @@ def replay(store: Store, mode: str) -> Replay:
 
 
 def realized(trades: List[Dict[str, Any]]) -> Dict[str, float]:
-    out = {"arb": 0.0, "conv": 0.0}
+    out = {"arb": 0.0, "fav": 0.0, "conv": 0.0}
     for t in trades:
         if t["profit"] is not None:
             out[t["strategy"]] = out.get(t["strategy"], 0.0) + t["profit"]
@@ -147,7 +147,7 @@ def _live(store: Store) -> Dict[str, Any]:
 
 def results_view(store: Store, cfg: Settings, mode: str, now: float) -> Dict[str, Any]:
     r = replay(store, mode)
-    days: Dict[str, Dict[str, float]] = defaultdict(lambda: {"arb": 0.0, "conv": 0.0})
+    days: Dict[str, Dict[str, float]] = defaultdict(lambda: {"arb": 0.0, "fav": 0.0, "conv": 0.0})
     for t in r.trades:
         if t["profit"] is not None:
             day = days[utc_day(t["ts"])]
@@ -258,18 +258,24 @@ def positions(store: Store, mode: str) -> List[Dict[str, Any]]:
 
 
 def strategies(store: Store, r: Replay) -> Dict[str, Dict[str, float]]:
-    """Per strategy: realized profit, and what is open (baskets: locked profit; fair value: open positions at their
-    last exit price, 0 without one). Together: report.live_pnl."""
+    """Per strategy: realized profit, and what is open (baskets: locked profit; favourites and fair value: open
+    positions at their last exit price, 0 without one). Together: report.live_pnl. Favourites also carry the profit
+    expected at settlement at the fair values they were bought at."""
     done = realized(r.trades)
-    conv = [h for h in r.holdings if h.strategy == "conv"]
-    quotes = _quotes(store, {h.exchange_id for h in conv})
-    open_conv = 0.0
-    for h in conv:
-        q = quotes.get(h.exchange_id)
-        px = q.exit_price(h.side) if q else None
-        open_conv += h.qty * px - h.cost if px is not None else 0.0
+    held = [h for h in r.holdings if h.strategy in ("fav", "conv")]
+    quotes = _quotes(store, {h.exchange_id for h in held})
+
+    def at_exit(strategy: str) -> float:
+        total = 0.0
+        for h in held:
+            q = quotes.get(h.exchange_id) if h.strategy == strategy else None
+            px = q.exit_price(h.side) if q else None
+            total += h.qty * px - h.cost if px is not None else 0.0
+        return total
+
     return {"arb": {"realized": done["arb"], "open": sum(b["locked"] for b in baskets(r.holdings))},
-            "conv": {"realized": done["conv"], "open": open_conv}}
+            "fav": {"realized": done["fav"], "open": at_exit("fav"), "expected": expected_at_settlement(held)},
+            "conv": {"realized": done["conv"], "open": at_exit("conv")}}
 
 
 def redact(text: str, cfg: Settings) -> str:
