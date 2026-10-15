@@ -16,10 +16,10 @@ positions (default `arb,fav`); whatever any of them holds is always managed.
   So the bot buys a side that real money prices at 0.90 or more when the tournament sells it about 2.5 points
   cheaper (more with only one source), 2% of the cap per race (half with one source, 40% of the cap in all,
   `FAV_*` settings), and holds it until the race resolves. It sells early only when the tournament pays the fair
-  value, or when real money drops the side under 0.85. Never on chamber control, and never in AK, AZ, CA, GA, LA,
-  ME, NV, OR or WA (`FAV_SKIP_STATES`: slow counts and runoffs could leave a race unresolved when the tournament
-  ends). Expect favourites to look slightly negative at the bid until they settle: `sigbot report` also shows what
-  they should pay.
+  value, or when real money drops the side under 0.85 (and then not far under the fair value). Never on chamber
+  control, and never in AK, AZ, CA, GA, LA, ME, NV, OR or WA (`FAV_SKIP_STATES`: slow counts and runoffs could
+  leave a race unresolved when the tournament ends). Expect favourites to look slightly negative at the bid until
+  they settle: `sigbot report` also shows what they should pay.
 - **Fair value (short holds), off by default:** buy when the tournament's price is more than ~2–4 points cheaper than
   fair; take half at half-way, the rest near fair; stop out if the price or the fair value moves against the
   position. In practice (Oct 12–15) its gaps did not close and all 16 stops lost; `STRATEGIES=arb,fav,conv` turns it

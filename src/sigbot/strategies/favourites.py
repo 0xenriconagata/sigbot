@@ -11,7 +11,9 @@ source backs the fair value), taking at most FAV_DEPTH_FRAC of each book level u
 never a state on FAV_SKIP_STATES (slow counts and runoffs: the race may be unresolved when the tournament ends).
 Exits, checked every cycle:
   - the gap paid now: sell everything once the tournament bids at least the fair value (and above the cost);
-  - the reference changed its mind: sell everything once the fair value falls under FAV_EXIT_FAIR.
+  - the reference changed its mind: sell everything once the fair value falls under FAV_EXIT_FAIR, but never more
+    than FAV_MIN_EDGE under that fair value (below it, holding is worth more by the reference: a pulled book must
+    not turn the stop into a dump).
 No price stop and no time stop: the tournament's own price wandering is what this strategy is paid to sit through.
 With no fresh fair value nothing is done.
 """
@@ -93,8 +95,11 @@ def exit_intent(h: Holding, fair: Optional[float], quote: Optional[Quote], cfg: 
     if x is None or qty < 1:
         return None
     if fair < cfg.fav_exit_fair - 1e-9:
-        return Intent("fav", h.race, h.exchange_id, h.side, "sell", qty, max(TICK, tick_down(x - STOP_SLIP)),
-                      "fav-stop")
+        floor = tick_down(fair - cfg.fav_min_edge)
+        if x < floor - 1e-9:
+            return None  # no bid near the fair value: hold (no order, so no book read every cycle)
+        return Intent("fav", h.race, h.exchange_id, h.side, "sell", qty,
+                      max(TICK, floor, tick_down(x - STOP_SLIP)), "fav-stop")
     if x >= fair - 1e-9 and x > h.avg + 1e-9:
         return Intent("fav", h.race, h.exchange_id, h.side, "sell", qty, x, "fav-exit")
     return None

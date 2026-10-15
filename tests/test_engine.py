@@ -601,3 +601,14 @@ def test_favourites_left_out_buy_nothing(fav_world):
     engine, *_ = fav_world
     engine.cfg = replace(engine.cfg, strategies="arb")
     assert engine.tick() == []
+
+
+def test_a_basket_race_left_unread_is_not_given_to_a_favourite(fav_world):
+    engine, api, ledger, now, _ = fav_world
+    engine.cfg = replace(engine.cfg, max_books_per_tick=3)
+    set_market(api, "od", 0.53, 0.55)
+    set_market(api, "or", 0.52, 0.54)  # Ohio: the best basket (bids sum 1.05) takes 2 of the 3 reads
+    set_market(api, "r", 0.12, 0.13)  # Texas: a basket (bids sum 1.02) and a favourite (D YES at 0.91, fair 0.955)
+    fills = engine.tick()
+    # one read left: not enough for Texas's basket, and Texas stays reserved for it rather than going to a favourite
+    assert sorted((f.race, f.reason) for f in fills) == [("S-OH", "arb-entry")] * 2

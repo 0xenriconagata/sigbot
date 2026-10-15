@@ -87,3 +87,11 @@ def test_no_price_stop_and_nothing_without_a_fair_value():
     assert fav.exit_intent(h, 0.95, Quote("d", "m1", 0.80, 0.81, None), CFG) is None  # the tournament fell: hold
     assert fav.exit_intent(h, None, Quote("d", "m1", 0.97, 0.98, None), CFG) is None  # no fair value: hold
     assert fav.exit_intent(h, 0.95, None, CFG) is None
+
+
+def test_a_stop_never_sells_far_under_the_fair_value():
+    h = holding()
+    # the reference fell to 0.82 and the tournament's bids were pulled: by the reference, holding is worth more
+    assert fav.exit_intent(h, 0.82, Quote("d", "m1", 0.55, 0.80, None), CFG) is None
+    stop = fav.exit_intent(h, 0.82, Quote("d", "m1", 0.81, 0.83, None), CFG)
+    assert (stop.reason, stop.limit) == ("fav-stop", pytest.approx(0.805))  # down to fair - FAV_MIN_EDGE at most

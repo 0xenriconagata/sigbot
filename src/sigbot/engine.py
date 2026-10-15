@@ -338,6 +338,7 @@ class Engine:
         for _, race in sorted(candidates, key=lambda c: -c[0]):
             books = self._books_for([l.exchange_id for l in race.legs])
             if books is None:  # over the budget or a failed read: try the next candidate
+                claimed.add(race.key)  # but keep this race for its basket: a favourite there would lock it out
                 continue
             intents = arb.size_entry(race, books, self.cfg)
             if intents:
