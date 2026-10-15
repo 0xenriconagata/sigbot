@@ -76,7 +76,7 @@ tournament can hold ~1,000 exchanges: 10–11 bulk price reads per cycle.
 
 ## 3. Strategy
 
-Both strategies only take liquidity already on the book: practice-mode fills are then an honest simulation of the
+Every strategy only takes liquidity already on the book: practice-mode fills are then an honest simulation of the
 order itself (resting quotes would need guessed fill rates), and every trade is deliberate. See §3.4 for the
 resting-quote question.
 
@@ -93,8 +93,15 @@ resting-quote question.
 - **Live only (Plan 2):** one multi-leg order with a 15-second expiry; uneven fills are repaired within 2 minutes at
   up to break-even + 0.02, otherwise the excess is sold and an alert sent. A repair buy completes a basket already
   held, so the risk limits treat it as an exit.
+- **Amended 2026-10-15 (Plan 2d):** baskets may use `ARB_CAP_FRAC` 0.60 of the deploy cap (was 0.30, full after one
+  day of practice). Before reading a candidate's books the engine asks the risk limits for room
+  (`RiskManager.room`): two baskets at their race cap had taken every book read for days.
 
 ### 3.2 Fair value (short holds)
+> **Amended 2026-10-15 (Plan 2d): off by default** (`STRATEGIES=arb,fav`). The practice review found that the gaps
+> this strategy trades are a steady favourite–longshot bias (favourites ~3.5 points under the reference, long shots
+> ~4.5 over) that does not close in days: all 16 stops lost, and the 33 entries' gaps widened from 3.9 to 4.8 points.
+> §3.5 replaces it. The code stays for election night (§3.3), when real news reaches the tournament too.
 - **Fair value per race** from Kalshi and Polymarket:
   - Take each party's mid. The tournament's "Will party X win" market pays on the unconditional probability, so mids
     are never scaled up when they sum to less than 1 (the remainder is an unlisted candidate); they are scaled down
@@ -138,13 +145,28 @@ Real money reacts to results within seconds; student orders and stale quotes don
   out at the deadline (the API has end-settlement endpoints that imply a VWAP close-out for some tournament types);
   until confirmed, hold no late-night positions in races likely to be uncalled at noon.
 
+### 3.5 Favourites held to settlement (Plan 2d)
+The final rank is the balance after every market settles, so the favourite–longshot gap is paid at settlement when
+the reference is right. Expected on the review's data: about +7% on the capital used, with an 8–12% chance of a
+loss across a balanced book (worst 1 in 100: −4k to −9k on 40k, depending on how much one national swing moves every
+race).
+- **Entry:** fair value ≥ `FAV_MIN_FAIR` (0.90); the ask ≤ fair − (`FAV_MIN_EDGE` 0.015 + uncertainty); one or two
+  sources (one: half the stake). `FAV_STAKE_FRAC` (2%) of the deploy cap per race, at most half of each book level
+  within the bar; one entry per race; best expected return first; after the baskets in every cycle.
+- **Limits:** favourites ≤ `FAV_CAP_FRAC` (40%) of the cap; the net-direction cap applies (`NET_CAP_FRAC` 0.10).
+- **Exits:** sell everything when the tournament bids at least the fair value (above cost), or when the fair value
+  falls under `FAV_EXIT_FAIR` (0.85). No price stop, no time stop; nothing without a fresh fair value.
+- **Never:** chamber races, or states on `FAV_SKIP_STATES` (AK, AZ, CA, GA, LA, ME, NV, OR, WA: slow counts,
+  ranked-choice tabulation and runoffs), until the organisers confirm how unresolved markets close out (§3.3).
+- **Gates:** live10 counts favourites only once sold or settled; live P&L marks them at their bid.
+
 ### 3.4 Deliberately not doing (and what would change the decision)
 - **Resting market-making quotes.** Against: fill rates cannot be simulated honestly, a resting quote carries news
   risk, and the volume dilutes ROI. For: on a book seeded by a maker that tracks Kalshi within 1–4 points, a 3-point
   entry bar leaves few take-only entries on liquid races, and the main structural edge may be earning the spread
-  from student flow inside the maker's spread. Decision: take-only for Plans 1–2; `sigbot analyze` (gap half-life,
-  share closed by the tournament moving) and the contested-fill share decide by Oct 18 whether a quoting module is
-  worth building. No resting quotes on election night either way.
+  from student flow inside the maker's spread. Decided 2026-10-15: not built. In 85,848 recorded trades, taking
+  the book and turning around lost 0.6 points per round trip on average (the maker's spread is mostly one tick),
+  and gaps closed within 24 h only 12% of the time. No resting quotes on election night either way.
 - A vote-count model, YES baskets (an unlisted winner breaks them), a fundamentals model, forecaster ratings.
   Without real-money prices for a race, its fair value is not traded.
 
@@ -165,8 +187,8 @@ condition for `live40`: of the gaps that closed, the tournament's price did at l
 
 Limits are always enforced in code (`risk.py`) and override the strategies:
 - Cash ≥ 20,000.
-- Per race ≤ 8% of the cap; baskets ≤ 30% of it.
-- |Democrat-direction − Republican-direction cost| ≤ 25% of the cap (0 from 16:00 ET Nov 3).
+- Per race ≤ 8% of the cap; baskets ≤ 60% of it; favourites ≤ 40% of it (Plan 2d).
+- |Democrat-direction − Republican-direction cost| ≤ 10% of the cap (was 25%; 0 from 16:00 ET Nov 3).
 - Daily loss stop at 3%: equity is marked at the mid (at cost when the book is wider than 0.10, so spread noise alone
   cannot trip it) against a baseline taken at 00:00 UTC and saved in the store, so a restart cannot reset it.
   Entries pause until the next day; exits continue.
