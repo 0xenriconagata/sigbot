@@ -95,3 +95,21 @@ def test_a_dash_port_that_is_not_a_number_never_stops_the_trader():
     s = load_settings({**BASE, "DASH_PORT": "8o80"})  # the trader loads its settings as usual
     with pytest.raises(ConfigError, match="DASH_PORT"):
         check_dash(s)
+
+
+def test_strategies_and_new_defaults():
+    s = load_settings(BASE)
+    assert s.enabled == {"arb", "fav"} and s.arb_cap_frac == 0.60 and s.net_cap_frac == 0.10
+    assert (s.fav_cap_frac, s.fav_min_fair, s.fav_min_edge, s.fav_exit_fair, s.fav_stake_frac, s.fav_depth_frac) \
+        == (0.40, 0.90, 0.015, 0.85, 0.02, 0.5)
+    assert s.fav_skipped == {"AK", "AZ", "CA", "GA", "LA", "ME", "NV", "OR", "WA"}
+    assert load_settings({**BASE, "STRATEGIES": " ARB, conv ,"}).enabled == {"arb", "conv"}
+    assert load_settings({**BASE, "FAV_SKIP_STATES": "ca, nv"}).fav_skipped == {"CA", "NV"}
+
+
+@pytest.mark.parametrize("name,value", [("STRATEGIES", "arb,yolo"), ("FAV_SKIP_STATES", "CA,XX"),
+                                        ("FAV_EXIT_FAIR", "0.95"), ("FAV_MIN_FAIR", "1.5"),
+                                        ("FAV_STAKE_FRAC", "-0.1")])
+def test_bad_strategy_settings_are_refused(name, value):
+    with pytest.raises(ConfigError, match=name):
+        load_settings({**BASE, name: value})

@@ -16,7 +16,9 @@ from sigbot.refs.models import RefQuote
 from sigbot.sig.models import Book, Level, MarketInfo, Quote
 from sigbot.store import Store
 
-CFG = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "KILL_FILE": "no.KILL"})
+# This file tests fair-value short holds and the pre-Plan-2d caps: it switches them back on.
+CFG = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "KILL_FILE": "no.KILL", "STRATEGIES": "arb,conv",
+                     "ARB_CAP_FRAC": "0.30", "NET_CAP_FRAC": "0.25"})
 CATALOG = Catalog.build([
     MarketInfo("m1", "Will the Democratic Party win the Texas Senate?", "open", ("d",), None),
     MarketInfo("m2", "Will the Republican Party win the Texas Senate?", "open", ("r",), None),
@@ -478,3 +480,21 @@ def test_a_status_that_cannot_be_saved_does_not_stop_the_cycle(world, monkeypatc
     fills = engine.tick()
     assert [f.reason for f in fills] == ["conv-entry"] and engine.last_tick == now[0]
     assert ledger.store.get_kv("status:paper") is None
+
+
+def test_a_strategy_left_out_opens_nothing_but_still_exits_what_it_holds(world):
+    engine, api, ledger, now, _ = world
+    engine.tick()  # this file's CFG lists conv: the cheap Texas side is bought
+    assert ledger.of("conv")
+    engine.cfg = replace(engine.cfg, strategies="arb,fav")  # the new default: no fair-value short holds
+    now[0] += 10
+    set_market(api, "od", 0.53, 0.55)
+    set_market(api, "or", 0.50, 0.52)  # an Ohio basket is still bought
+    set_market(api, "d", 0.62, 0.63)  # and the Texas position still takes its profit
+    assert sorted(f.reason for f in engine.tick()) == ["arb-entry", "arb-entry", "conv-exit"]
+
+
+def test_fair_value_entries_are_off_by_default(world):
+    engine, api, ledger, *_ = world
+    engine.cfg = replace(engine.cfg, strategies=load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t"}).strategies)
+    assert engine.tick() == [] and ledger.holdings == {}

@@ -10,7 +10,8 @@ from sigbot.risk import RiskManager, RiskState
 from sigbot.sig.models import Book, Level
 from sigbot.store import Store
 
-CFG = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "KILL_FILE": "does-not-exist.KILL"})
+CFG = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "KILL_FILE": "does-not-exist.KILL",
+                     "ARB_CAP_FRAC": "0.30", "NET_CAP_FRAC": "0.25"})  # the caps these tests were written for
 PARTY = {"d": "D", "r": "R", "d2": "D", "r2": "R"}
 
 

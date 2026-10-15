@@ -3,9 +3,10 @@
   1. bulk SIG prices (1 read per 100 exchanges); Kalshi + Polymarket every REF_POLL_S (their budget, not ours);
      the market list every CATALOG_REFRESH_S (new markets appear, settled ones pay out)
   2. fair values for every mapped race
-  3. intents: exits first (they may always read a book), then basket entries, then fair-value entries
-     (best first); entries read books only for candidates that pass a top-of-book screen, at most
-     MAX_BOOKS_PER_TICK a cycle
+  3. intents: exits first (they may always read a book), then basket entries, then favourites, then fair-value
+     entries (best first). Only the strategies STRATEGIES lists open positions; exits and repairs run for every
+     strategy that holds something. Entries read books only for candidates that pass a top-of-book screen and
+     still have room under the risk limits, at most MAX_BOOKS_PER_TICK a cycle
   4. risk limits → executor (paper or live) → ledger → Telegram
 
 The daily loss stop compares mid-marked equity with the baseline taken at 00:00 UTC, which is
@@ -305,6 +306,8 @@ class Engine:
         return out
 
     def _arb_entries(self, claimed: set) -> List[Intent]:
+        if "arb" not in self.cfg.enabled:
+            return []
         out: List[Intent] = []
         candidates = []
         for race in self.catalog.races.values():
@@ -324,6 +327,8 @@ class Engine:
         return out
 
     def _conv_entries(self, claimed: set, now: float) -> List[Intent]:
+        if "conv" not in self.cfg.enabled:
+            return []
         cooldown = self.cfg.conv_stop_cooldown_h * 3600
         stopped = self.store.stopped_races(self.ledger.mode, now - cooldown) if cooldown > 0 else set()
         best = []

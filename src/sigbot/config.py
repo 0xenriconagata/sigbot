@@ -10,8 +10,12 @@ from typing import Mapping, Optional
 
 from dotenv import dotenv_values
 
+from .catalog import STATES
+
 # Most SUSQies the bot may have at work (open cost basis) in each stage.
 STAGE_CAPS = {"paper": 40_000.0, "live10": 10_000.0, "live40": 40_000.0, "live80": 80_000.0}
+# Strategies that can open positions: baskets, favourites held to settlement, fair-value short holds.
+STRATEGY_NAMES = frozenset({"arb", "fav", "conv"})
 
 
 class ConfigError(ValueError):
@@ -55,11 +59,13 @@ class Settings:
     # risk
     cash_floor: float = 20_000.0
     race_cap_frac: float = 0.08
-    arb_cap_frac: float = 0.30
-    net_cap_frac: float = 0.25
+    arb_cap_frac: float = 0.60  # baskets are riskless: most of the deploy cap (practice review 2026-10-15)
+    net_cap_frac: float = 0.10
     daily_loss_frac: float = 0.03
     min_order_qty: int = 25
     paper_start_cash: float = 100_000.0
+    # which strategies may open new positions (arb, fav, conv); whatever any strategy holds is always managed
+    strategies: str = "arb,fav"
     # live trading: orders take what the book shows; a remainder rests LIVE_ORDER_EXPIRY_S, then expires
     live_order_expiry_s: float = 15.0
     max_orders_per_tick: int = 5  # order requests per cycle (the account allows 30 writes a minute)
@@ -88,6 +94,18 @@ class Settings:
     conv_stop_cooldown_h: float = 12.0  # no new entry in a race this long after a stop there (0 = no cooldown)
     conv_stop_confirm_s: float = 120.0  # a price stop the last trade does not confirm: the bid must stay down this long
     conv_depth_frac: float = 0.5
+    # favourites held to settlement (strategies/favourites.py): a side whose fair value is >= FAV_MIN_FAIR, bought at
+    # least FAV_MIN_EDGE + its uncertainty under it; FAV_STAKE_FRAC of the deploy cap per race (half with one source),
+    # FAV_CAP_FRAC of it in all; sold when the tournament bids the fair value or the fair value falls under
+    # FAV_EXIT_FAIR. Never a chamber race or a state on FAV_SKIP_STATES (slow counts, runoffs: maybe unresolved
+    # when the tournament ends)
+    fav_cap_frac: float = 0.40
+    fav_min_fair: float = 0.90
+    fav_min_edge: float = 0.015
+    fav_exit_fair: float = 0.85
+    fav_stake_frac: float = 0.02
+    fav_depth_frac: float = 0.5
+    fav_skip_states: str = "AK,AZ,CA,GA,LA,ME,NV,OR,WA"
     # reference prices (Kalshi, Polymarket)
     ref_max_spread: float = 0.04
     ref_max_other: float = 0.05
@@ -102,6 +120,16 @@ class Settings:
     @property
     def live(self) -> bool:
         return self.stage != "paper"
+
+    @property
+    def enabled(self) -> frozenset:
+        """The strategies STRATEGIES lets open new positions."""
+        return frozenset(x.strip().lower() for x in self.strategies.split(",") if x.strip())
+
+    @property
+    def fav_skipped(self) -> frozenset:
+        """State codes where no favourite is bought (FAV_SKIP_STATES)."""
+        return frozenset(x.strip().upper() for x in self.fav_skip_states.split(",") if x.strip())
 
 
 def load_settings(env: Optional[Mapping[str, str]] = None, env_file: str = ".env") -> Settings:
@@ -148,7 +176,8 @@ def _validate(s: Settings) -> None:
     non_negative = ("conv_exit_band", "conv_unc_mult", "cash_floor", "max_books_per_tick", "conv_stop_cooldown_h")
     fractions = ("race_cap_frac", "arb_cap_frac", "net_cap_frac", "daily_loss_frac", "arb_depth_frac",
                  "arb_capital_bound_frac", "arb_early_share", "conv_kelly", "conv_take_half_at", "conv_depth_frac",
-                 "conv_price_stop", "ref_max_spread", "ref_max_other", "ref_max_disagree", "arb_repair_slack")
+                 "conv_price_stop", "ref_max_spread", "ref_max_other", "ref_max_disagree", "arb_repair_slack",
+                 "fav_cap_frac", "fav_min_fair", "fav_min_edge", "fav_exit_fair", "fav_stake_frac", "fav_depth_frac")
 
     for name in positive:
         v = getattr(s, name)
@@ -178,6 +207,15 @@ def _validate(s: Settings) -> None:
                           f"WRITE_BUDGET={s.write_budget} a minute")
     if s.read_budget > 100 or s.write_budget > 30:
         raise ConfigError(f"READ_BUDGET must be <= 100 and WRITE_BUDGET <= 30 (the account's per-minute limits), not {s.read_budget}/{s.write_budget}")
+    unknown = s.enabled - STRATEGY_NAMES
+    if unknown:
+        raise ConfigError(f"STRATEGIES lists {', '.join(sorted(unknown))}: the strategies are arb, fav and conv")
+    states = s.fav_skipped - set(STATES.values())
+    if states:
+        raise ConfigError(f"FAV_SKIP_STATES lists {', '.join(sorted(states))}: use two-letter state codes like CA")
+    if not s.fav_exit_fair < s.fav_min_fair:
+        raise ConfigError(f"FAV_EXIT_FAIR ({s.fav_exit_fair}) must be below FAV_MIN_FAIR ({s.fav_min_fair}): a "
+                          "favourite would be sold the moment it is bought")
 
 
 def check_feed(s: Settings) -> None:

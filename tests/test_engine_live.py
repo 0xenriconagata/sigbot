@@ -18,7 +18,8 @@ from sigbot.sig.client import SigError
 from sigbot.sig.models import Book, HeldPosition, Level, MarketInfo, OrderFills, OrderResult, Quote
 from sigbot.store import Store
 
-CFG = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "STAGE": "live10", "KILL_FILE": "no.KILL"})
+CFG = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "STAGE": "live10", "KILL_FILE": "no.KILL",
+                     "STRATEGIES": "arb,conv", "ARB_CAP_FRAC": "0.30", "NET_CAP_FRAC": "0.25"})
 MARKETS = [
     MarketInfo("m1", "Will the Democratic Party win the Texas Senate?", "open", ("d",), None),
     MarketInfo("m2", "Will the Republican Party win the Texas Senate?", "open", ("r",), None),
