@@ -48,6 +48,9 @@ from .strategies import arb, convergence as conv, favourites as fav
 log = logging.getLogger(__name__)
 EQUITY_EVERY = 300.0
 FAIR_LOG_EVERY = 300.0
+# a candidate whose books held nothing to buy is not read again for this long while its quotes stand (a stray
+# small order at the top of a book must not take the cycle's reads every cycle: practice review 2026-10-15)
+UNSIZABLE_S = 300.0
 REF_RETRY_S = 60.0  # after a reference failure: a source stuck in its retries must not slow every cycle's exits
 CATALOG_SUSPECT_MAX = 4  # a list missing known markets is refused this many refreshes in a row (~1 h), then accepted
 RECONCILE_STALE_N = 5  # live: new entries wait while the positions have gone unread this many RECONCILE_S
@@ -94,6 +97,8 @@ class Engine:
         self._exiting: Set[str] = set()  # basket races whose exit filled (partly): the rest is sold, not bought back
         self._stop_watch: Dict[tuple, float] = {}  # conv holding → since when its exit price is under the stop
         self._blocked: Set[str] = set()  # races where the owner holds a position: no new entries
+        self._unsizable: Dict[str, tuple] = {}  # race -> (the quotes it was read at, until when it is skipped)
+        self._fav_fair_saved: Optional[Dict[str, float]] = None  # what _save_fav_fair last wrote
 
     def _use_catalog(self, catalog: Catalog) -> None:
         self.catalog = catalog
@@ -322,7 +327,12 @@ class Engine:
             out += intents
         return out
 
-    def _arb_entries(self, claimed: set) -> List[Intent]:
+    def _skip_unsizable(self, race: str, seen: tuple, now: float) -> bool:
+        """The race's books were read at these same quotes lately and held nothing to buy."""
+        memo = self._unsizable.get(race)
+        return memo is not None and memo[0] == seen and now < memo[1]
+
+    def _arb_entries(self, claimed: set, now: float) -> List[Intent]:
         if "arb" not in self.cfg.enabled:
             return []
         out: List[Intent] = []
@@ -331,22 +341,34 @@ class Engine:
             if (race.key not in claimed and race.key not in self._blocked
                     and self.ledger.owner(race.key) in (None, "arb")):
                 edge = arb.screen_entry(race, self.quotes, self.cfg)
+                if edge is not None and self._skip_unsizable(race.key, self._seen(race), now):
+                    continue
                 # the cheapest possible basket: MIN_ORDER_QTY sets at the top of the books (deeper sets cost more)
                 if edge is not None and self._room_for("arb", race.key,
                                                        self.cfg.min_order_qty * (len(race.legs) - 1 - edge)):
                     candidates.append((edge, race))
         for _, race in sorted(candidates, key=lambda c: -c[0]):
-            books = self._books_for([l.exchange_id for l in race.legs])
-            if books is None:  # over the budget or a failed read: try the next candidate
-                claimed.add(race.key)  # but keep this race for its basket: a favourite there would lock it out
+            legs = [l.exchange_id for l in race.legs]
+            if sum(e not in self.books for e in legs) > self._book_budget:
+                if len(legs) <= self.cfg.max_books_per_tick:  # over the budget: keep the race for its basket
+                    claimed.add(race.key)  # (a favourite there would lock the basket out until it settles)
+                continue
+            books = self._books_for(legs)
+            if books is None:  # a failed read: try the next candidate
                 continue
             intents = arb.size_entry(race, books, self.cfg)
             if intents:
                 claimed.add(race.key)
                 out += intents
+            else:
+                self._unsizable[race.key] = (self._seen(race), now + UNSIZABLE_S)
         return out
 
-    def _fav_entries(self, claimed: set) -> List[Intent]:
+    def _seen(self, race) -> tuple:
+        """The top-of-book bids a basket screen looked at."""
+        return tuple(q.bid if q else None for q in (self.quotes.get(l.exchange_id) for l in race.legs))
+
+    def _fav_entries(self, claimed: set, now: float) -> List[Intent]:
         """Favourites to hold to settlement, best expected return first (strategies/favourites.py). One entry per
         race: a race any strategy holds is left alone."""
         if "fav" not in self.cfg.enabled:
@@ -358,6 +380,8 @@ class Engine:
                     or self.ledger.owner(race_key) is not None):
                 continue
             p = fav.pick(race, fv, self.quotes, self.cfg)
+            if p and self._skip_unsizable(race_key, (p.exchange_id, p.side, p.price), now):
+                continue
             if p and self._room_for("fav", race_key, self.cfg.min_order_qty * p.price, p.exchange_id, p.side):
                 picks.append(p)
         out: List[Intent] = []
@@ -369,7 +393,22 @@ class Engine:
             if i:
                 claimed.add(p.race)
                 out.append(i)
+            else:
+                self._unsizable[p.race] = ((p.exchange_id, p.side, p.price), now + UNSIZABLE_S)
         return out
+
+    def _save_fav_fair(self) -> None:
+        """The latest fair value of each favourite held, for the report's and the dashboard's "expected at
+        settlement" (a favourite whose reference fell is held, so the fair value it was bought at goes stale)."""
+        last = self._fav_fair_saved or {}
+        fresh = {}
+        for h in self.ledger.of("fav"):
+            key, fair_now = f"{h.exchange_id}:{h.side}", self._side_fair(h)
+            if fair_now is not None or key in last:  # without a fresh fair value the last one stands
+                fresh[key] = round(fair_now if fair_now is not None else last[key], 4)
+        if fresh != self._fav_fair_saved:
+            self.store.set_kv(f"{self.ledger.mode}:fav_fair", json.dumps(fresh))
+            self._fav_fair_saved = fresh
 
     def _conv_entries(self, claimed: set, now: float) -> List[Intent]:
         if "conv" not in self.cfg.enabled:
@@ -493,10 +532,11 @@ class Engine:
                          if ex in self.catalog.by_exchange}
         self._refresh_refs(now)  # each source when it is due
         self.fair = self._fair_values(now)
+        self._save_fav_fair()
         self.books, self._book_budget = {}, self.cfg.max_books_per_tick
         claimed: set = set(getattr(self.executor, "busy_races", set)())
-        intents = (self._exits(now, claimed) + self._repairs(now, claimed) + self._arb_entries(claimed)
-                   + self._fav_entries(claimed) + self._conv_entries(claimed, now))
+        intents = (self._exits(now, claimed) + self._repairs(now, claimed) + self._arb_entries(claimed, now)
+                   + self._fav_entries(claimed, now) + self._conv_entries(claimed, now))
         risk_equity = self.equity("mid")
         self._roll_day(now, risk_equity)
         state = RiskState(self.ledger.cash, risk_equity, self.day_start_equity or risk_equity,

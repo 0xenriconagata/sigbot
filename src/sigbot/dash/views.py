@@ -21,7 +21,7 @@ from ..feed.report import READY_FRESH_S
 from ..ledger import Ledger, value_of
 from ..ledger_types import Holding
 from ..reconcile import EXTERNAL_KEY
-from ..report import expected_at_settlement, live_pnl, locked_profit, practice_results
+from ..report import expected_at_settlement, fav_fair_now, live_pnl, locked_profit, practice_results
 from ..sig.models import Quote
 from ..store import Store
 
@@ -257,10 +257,10 @@ def positions(store: Store, mode: str) -> List[Dict[str, Any]]:
     return sorted(rows, key=lambda r: (r["race"], r["strategy"]))
 
 
-def strategies(store: Store, r: Replay) -> Dict[str, Dict[str, float]]:
+def strategies(store: Store, r: Replay, mode: str) -> Dict[str, Dict[str, float]]:
     """Per strategy: realized profit, and what is open (baskets: locked profit; favourites and fair value: open
     positions at their last exit price, 0 without one). Together: report.live_pnl. Favourites also carry the profit
-    expected at settlement at the fair values they were bought at."""
+    expected at settlement at their latest fair values (the ones they were bought at when none was saved)."""
     done = realized(r.trades)
     held = [h for h in r.holdings if h.strategy in ("fav", "conv")]
     quotes = _quotes(store, {h.exchange_id for h in held})
@@ -274,7 +274,8 @@ def strategies(store: Store, r: Replay) -> Dict[str, Dict[str, float]]:
         return total
 
     return {"arb": {"realized": done["arb"], "open": sum(b["locked"] for b in baskets(r.holdings))},
-            "fav": {"realized": done["fav"], "open": at_exit("fav"), "expected": expected_at_settlement(held)},
+            "fav": {"realized": done["fav"], "open": at_exit("fav"),
+                    "expected": expected_at_settlement(held, fav_fair_now(store, mode))},
             "conv": {"realized": done["conv"], "open": at_exit("conv")}}
 
 
@@ -332,6 +333,6 @@ def overview(store: Store, cfg: Settings, mode: str, now: float) -> Dict[str, An
             "equity": section(store.equity_series, mode),
             "positions": section(positions, store, mode),
             "recent": r if failed else r.trades[::-1][:RECENT],
-            "strategies": r if failed else section(strategies, store, r),
+            "strategies": r if failed else section(strategies, store, r, mode),
             "round_trips": r if failed else trip_stats(r.trips),
             "health": section(health, store, cfg, mode, now)}

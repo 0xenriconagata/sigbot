@@ -282,3 +282,11 @@ def test_favourites_show_at_the_bid_and_at_what_they_should_pay():
     s = views.overview(store, replace(CFG, stage="live10"), "live", DAY1 + 10)["strategies"]
     assert s["fav"] == {"realized": 0.0, "open": pytest.approx(-10.0), "expected": pytest.approx(45.0)}
     assert sum(v["realized"] + v["open"] for v in s.values()) == pytest.approx(live_pnl(store))
+
+
+def test_favourites_expected_at_settlement_uses_the_latest_fair_value():
+    store, led = book("live", 0.0)
+    led.apply(fill(DAY1, "fav", "S-TX", "d", "yes", "buy", 1000, 0.91, "fav-entry", mode="live", fair=0.955))
+    store.set_kv("live:fav_fair", '{"d:yes": 0.80}')  # the reference fell; the stop found no bid near 0.80
+    s = views.overview(store, replace(CFG, stage="live10"), "live", DAY1 + 10)["strategies"]
+    assert s["fav"]["expected"] == pytest.approx(-110.0)  # 1000 x 0.80 - 910

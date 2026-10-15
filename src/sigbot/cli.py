@@ -53,7 +53,7 @@ from .refs.defirate import senate_dem_chances
 from .refs.kalshi import KalshiClient
 from .refs.mapping import by_race, discover_kalshi, discover_poly, load_mapping, merge, save_mapping
 from .refs.polymarket import PolyClient
-from .report import favourites_line, live_results, practice_results
+from .report import fav_fair_now, favourites_line, live_results, practice_results
 from .sig.api import SigApi
 from .sig.client import KEY_PROBLEMS, SigClient, SigError
 from .store import Store
@@ -275,7 +275,7 @@ def cmd_report(cfg: Settings) -> int:
               f"is optimistic")
     else:
         print("Contested fills: none checked yet")
-    for line in _holding_lines(r.holdings) + [favourites_line(r.holdings) or ""]:
+    for line in _holding_lines(r.holdings) + [favourites_line(r.holdings, fav_fair_now(store, "paper")) or ""]:
         if line:
             print(line)
     print(f"Uncontested simulated P&L: {r.uncontested_pnl:+,.0f}")
@@ -291,7 +291,7 @@ def cmd_report(cfg: Settings) -> int:
                                           or "none yet"))
         print("Live fills: " + (", ".join(f"{k} {n}" for k, n in sorted(lv.counts.items())) or "none yet"))
         print(f"Error events since live trading began: {lv.errors}")
-        for line in _holding_lines(lv.holdings) + [favourites_line(lv.holdings) or ""]:
+        for line in _holding_lines(lv.holdings) + [favourites_line(lv.holdings, fav_fair_now(store, "live")) or ""]:
             if line:
                 print(line)
     return 0

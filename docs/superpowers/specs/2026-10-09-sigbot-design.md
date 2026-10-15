@@ -156,8 +156,12 @@ race).
 - **Limits:** favourites ≤ `FAV_CAP_FRAC` (40%) of the cap; the net-direction cap applies (`NET_CAP_FRAC` 0.10).
 - **Exits:** sell everything when the tournament bids at least the fair value (above cost), or when the fair value
   falls under `FAV_EXIT_FAIR` (0.85), then never for less than fair − `FAV_MIN_EDGE` (with no bid that high,
-  hold: by the reference holding is worth more). No price stop, no time stop; nothing without a fresh fair value.
-- **Baskets first:** a basket race the cycle could not read (book-read budget) is not given to a favourite.
+  hold: by the reference holding is worth more). At the usual bias the tournament bids a few points under the
+  reference, so this stop is rare: a favourite whose reference falls is mostly held to settlement, and the report's
+  "expected at settlement" uses each favourite's latest fair value. No price stop, no time stop; nothing without a
+  fresh fair value.
+- **Baskets first:** a basket race the cycle could not read (book-read budget) is not given to a favourite. A
+  candidate whose books held nothing to buy is not read again for 5 minutes while its quotes stand.
 - **Never:** chamber races, or states on `FAV_SKIP_STATES` (AK, AZ, CA, GA, LA, ME, NV, OR, WA: slow counts,
   ranked-choice tabulation and runoffs), until the organisers confirm how unresolved markets close out (§3.3).
 - **Gates:** live10 counts favourites only once sold or settled; live P&L marks them at their bid.

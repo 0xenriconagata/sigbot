@@ -12,6 +12,7 @@ from sigbot.ledger import Ledger
 from sigbot.ledger_types import Fill
 from sigbot.notify import Control, Telegram
 from sigbot.paper import PaperExecutor
+from sigbot.report import fav_fair_now, favourites_line
 from sigbot.refs.mapping import MapRow
 from sigbot.refs.models import RefQuote
 from sigbot.sig.models import Book, Level, MarketInfo, Quote
@@ -612,3 +613,39 @@ def test_a_basket_race_left_unread_is_not_given_to_a_favourite(fav_world):
     fills = engine.tick()
     # one read left: not enough for Texas's basket, and Texas stays reserved for it rather than going to a favourite
     assert sorted((f.race, f.reason) for f in fills) == [("S-OH", "arb-entry")] * 2
+
+
+def test_a_thin_basket_is_not_read_again_while_its_quotes_stand(fav_world):
+    engine, api, ledger, now, _ = fav_world
+    engine.cfg = replace(engine.cfg, max_books_per_tick=3)
+    set_market(api, "od", 0.53, 0.55, bid_qty=10)
+    set_market(api, "or", 0.52, 0.54, bid_qty=10)  # Ohio screens best (bids sum 1.05) but its books hold 10 shares
+    set_market(api, "r", 0.12, 0.13)  # Texas: a basket (bids sum 1.02) the budget cannot also read this cycle
+    assert engine.tick() == [] and api.book_reads == 2  # Ohio read, nothing to buy; Texas kept for its basket
+    now[0] += 10
+    fills = engine.tick()  # Ohio's quotes are unchanged: it is skipped, so Texas is read and its basket bought
+    assert sorted((f.race, f.reason) for f in fills) == [("S-TX", "arb-entry")] * 2 and api.book_reads == 4
+
+
+def test_a_thin_favourite_is_not_read_again_while_its_quote_stands(fav_world):
+    engine, api, ledger, now, _ = fav_world
+    set_market(api, "d", 0.90, 0.91, ask_qty=10)  # half of 10 shares is under the 25-share minimum
+    assert engine.tick() == [] and api.book_reads == 1
+    now[0] += 10
+    assert engine.tick() == [] and api.book_reads == 1
+    now[0] += 10
+    set_market(api, "d", 0.90, 0.91, ask_qty=1000)
+    set_market(api, "d", 0.895, 0.905)  # the quote moved: read again, and bought
+    assert [f.reason for f in engine.tick()] == ["fav-entry"] and api.book_reads == 2
+
+
+def test_expected_at_settlement_follows_the_reference(fav_world):
+    engine, api, ledger, now, refs = fav_world
+    engine.tick()  # 432 D YES at 0.91, fair 0.955
+    now[0] += 20
+    refs.q = {"KD": RefQuote("kalshi", "KD", 0.79, 0.81, 1e6, now[0]),
+              "KR": RefQuote("kalshi", "KR", 0.19, 0.21, 1e6, now[0])}
+    set_market(api, "d", 0.75, 0.76)  # under the stop's floor: held
+    assert engine.tick() == [] and ledger.of("fav")[0].qty == 432
+    line = favourites_line(ledger.snapshot(), fav_fair_now(ledger.store, "paper"))
+    assert "expected at settlement -48 (at the latest fair values)" in line  # 432 x (0.80 - 0.91)

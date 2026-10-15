@@ -7,9 +7,10 @@ gates, the bot's own P&L (`live_pnl`).
 """
 from __future__ import annotations
 
+import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple
 
 from .config import Settings
 from .ledger import Ledger
@@ -24,18 +25,38 @@ def locked_profit(legs: List[Holding]) -> Tuple[float, float]:
     return sets, sets * (len(legs) - 1) - sum(h.cost for h in legs)
 
 
-def expected_at_settlement(holdings: List[Holding]) -> float:
-    """What the favourites held should pay at settlement beyond their cost, if the fair values they were bought at
-    are right (marked at the bid they look worse: the spread and the bias they are held through)."""
-    return sum(h.qty * h.fair_entry - h.cost for h in holdings if h.strategy == "fav" and h.fair_entry is not None)
+def fav_key(h: Holding) -> str:
+    return f"{h.exchange_id}:{h.side}"
 
 
-def favourites_line(holdings: List[Holding]) -> Optional[str]:
+def fav_fair_now(store: Store, mode: str) -> Dict[str, float]:
+    """The latest fair value of each favourite held (`fav_key` -> fair of the held side), as the engine saved it."""
+    try:
+        saved = json.loads(store.get_kv(f"{mode}:fav_fair") or "{}")
+    except ValueError:
+        return {}
+    return {k: float(v) for k, v in saved.items() if isinstance(v, (int, float))}
+
+
+def expected_at_settlement(holdings: List[Holding], fair_now: Optional[Mapping[str, float]] = None) -> float:
+    """What the favourites held should pay at settlement beyond their cost, if the reference is right: at the latest
+    fair value of each, or the one it was bought at when none is known (marked at the bid they look worse: the
+    spread and the bias they are held through). The stop sells only near the fair value, so a favourite whose
+    reference fell may be held to settlement: the entry fair value alone would overstate it."""
+    now = fair_now or {}
+    return sum(h.qty * now.get(fav_key(h), h.fair_entry) - h.cost for h in holdings
+               if h.strategy == "fav" and (fav_key(h) in now or h.fair_entry is not None))
+
+
+def favourites_line(holdings: List[Holding], fair_now: Optional[Mapping[str, float]] = None) -> Optional[str]:
     favs = [h for h in holdings if h.strategy == "fav"]
     if not favs:
         return None
+    known = sum(fav_key(h) in (fair_now or {}) for h in favs)
+    basis = ("at the latest fair values" if known == len(favs) else "at the fair values they were bought at"
+             if known == 0 else f"at the latest fair values, {len(favs) - known} at the one it was bought at")
     return (f"Favourites held to settlement: {len(favs)} races, cost {sum(h.cost for h in favs):,.0f}, expected at "
-            f"settlement {expected_at_settlement(favs):+,.0f} (at the fair values they were bought at)")
+            f"settlement {expected_at_settlement(favs, fair_now):+,.0f} ({basis})")
 
 
 @dataclass
