@@ -530,3 +530,74 @@ def test_no_book_is_read_for_a_fair_value_entry_with_no_room(world):
     engine, api, ledger, *_ = world
     ledger.apply(Fill(0, "paper", "conv", "S-ZZ", "zz", "yes", "buy", 80_000, 0.5, "conv-entry"))  # the whole cap
     assert engine.tick() == [] and api.book_reads == 0
+
+
+FAV_CFG = replace(CFG, strategies="arb,fav")
+
+
+@pytest.fixture
+def fav_world():
+    """Texas with a favourite: Kalshi prices the Democrat at 0.955 (one source: Polymarket is silent, so the bar is
+    0.015 + an uncertainty of 0.015), and the tournament sells D YES at 0.91."""
+    now = [1_000_000.0]
+    clock = lambda: now[0]
+    refs_k = FakeRefs({"KD": RefQuote("kalshi", "KD", 0.95, 0.96, 1e6, now[0]),
+                       "KR": RefQuote("kalshi", "KR", 0.04, 0.05, 1e6, now[0])})
+    api = FakeApi()
+    set_market(api, "d", 0.90, 0.91)
+    set_market(api, "r", 0.05, 0.06)
+    set_market(api, "od", 0.50, 0.52)
+    set_market(api, "or", 0.47, 0.49)
+    ledger = Ledger(Store(":memory:"), "paper", 100_000.0)
+    engine = Engine(FAV_CFG, api, CATALOG, MAPPING, refs_k, FakeRefs({}), ledger.store, ledger,
+                    PaperExecutor(ledger, clock), Telegram("", ""), Control(), clock=clock)
+    return engine, api, ledger, now, refs_k
+
+
+def test_a_favourite_is_bought_and_held_while_the_tournament_falls(fav_world):
+    engine, api, ledger, now, _ = fav_world
+    fills = engine.tick()
+    # one source: half of the 800 stake at a limit of 0.925 is 432 shares
+    assert [(f.race, f.reason, f.side, f.qty, f.price) for f in fills] == [("S-TX", "fav-entry", "yes", 432, 0.91)]
+    assert ledger.of("fav")[0].fair_entry == pytest.approx(0.955)
+    now[0] += 10
+    set_market(api, "d", 0.84, 0.85)  # 11 points under fair: a fair-value short hold would have stopped out
+    assert engine.tick() == [] and ledger.of("fav")[0].qty == 432
+
+
+def test_a_favourite_is_sold_once_the_tournament_pays_its_fair_value(fav_world):
+    engine, api, ledger, now, _ = fav_world
+    engine.tick()
+    now[0] += 10
+    set_market(api, "d", 0.955, 0.96)
+    assert [(f.reason, f.qty, f.price) for f in engine.tick()] == [("fav-exit", 432, 0.955)]
+    assert ledger.holdings == {} and ledger.cash == pytest.approx(100_000 + 432 * (0.955 - 0.91))
+
+
+def test_a_favourite_is_sold_when_the_reference_drops_under_0_85(fav_world):
+    engine, api, ledger, now, refs = fav_world
+    engine.tick()
+    now[0] += 20  # the next Kalshi read is due (every 15 s)
+    refs.q = {"KD": RefQuote("kalshi", "KD", 0.83, 0.84, 1e6, now[0]),
+              "KR": RefQuote("kalshi", "KR", 0.16, 0.17, 1e6, now[0])}
+    assert [(f.reason, f.qty) for f in engine.tick()] == [("fav-stop", 432)]
+
+
+def test_a_no_favourite_is_bought_and_sold_on_the_no_side(fav_world):
+    engine, api, ledger, now, refs = fav_world
+    refs.q = {"KD": RefQuote("kalshi", "KD", 0.04, 0.05, 1e6, now[0]),
+              "KR": RefQuote("kalshi", "KR", 0.95, 0.96, 1e6, now[0])}
+    set_market(api, "d", 0.09, 0.10)  # NO on the Democrat costs 1 - 0.09 = 0.91 against a fair 0.955
+    set_market(api, "r", 0.88, 0.96)  # (bids sum 0.97: no basket)
+    fills = engine.tick()
+    assert [(f.reason, f.exchange_id, f.side, f.price) for f in fills] == [("fav-entry", "d", "no",
+                                                                            pytest.approx(0.91))]
+    now[0] += 10
+    set_market(api, "d", 0.04, 0.045)  # NO now sells at 1 - 0.045 = 0.955: the fair value
+    assert [(f.reason, f.side) for f in engine.tick()] == [("fav-exit", "no")]
+
+
+def test_favourites_left_out_buy_nothing(fav_world):
+    engine, *_ = fav_world
+    engine.cfg = replace(engine.cfg, strategies="arb")
+    assert engine.tick() == []

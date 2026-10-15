@@ -43,7 +43,7 @@ from .risk import RiskManager, RiskState
 from .sig.client import SigError
 from .sig.models import Book, Quote
 from .store import Store
-from .strategies import arb, convergence as conv
+from .strategies import arb, convergence as conv, favourites as fav
 
 log = logging.getLogger(__name__)
 EQUITY_EVERY = 300.0
@@ -226,6 +226,13 @@ class Engine:
             return None
         return self._stop_watch.setdefault(h.key, now)
 
+    def _side_fair(self, h: Holding) -> Optional[float]:
+        """The fair value now of the side `h` holds (None without a fresh one)."""
+        fv = self.fair.get(h.race)
+        leg = self.catalog.by_exchange.get(h.exchange_id)
+        p = fv.probs.get(leg.party) if fv and leg else None
+        return None if p is None else (p if h.side == "yes" else 1 - p)
+
     def _exits(self, now: float, claimed: set) -> List[Intent]:
         """`claimed` comes in holding the races with an order still resting: nothing more is sent there."""
         out: List[Intent] = []
@@ -236,12 +243,15 @@ class Engine:
             if h.race in claimed:
                 continue
             fv = self.fair.get(h.race)
-            leg = self.catalog.by_exchange.get(h.exchange_id)
-            p = fv.probs.get(leg.party) if fv and leg else None
-            fair_side = None if p is None else (p if h.side == "yes" else 1 - p)
             unc = fv.uncertainty if fv else 0.0
             q = self.quotes.get(h.exchange_id)
-            i = conv.exit_intent(h, fair_side, unc, q, self.cfg, now, self._below_stop_since(h, q, now))
+            i = conv.exit_intent(h, self._side_fair(h), unc, q, self.cfg, now, self._below_stop_since(h, q, now))
+            if i and self._book(h.exchange_id, force=True):
+                out.append(i)
+        for h in self.ledger.of("fav"):  # held to settlement unless the gap is paid now or the reference drops
+            if h.race in claimed:
+                continue
+            i = fav.exit_intent(h, self._side_fair(h), self.quotes.get(h.exchange_id), self.cfg)
             if i and self._book(h.exchange_id, force=True):
                 out.append(i)
         cap = self.cfg.deploy_cap * self.cfg.arb_cap_frac
@@ -333,6 +343,31 @@ class Engine:
             if intents:
                 claimed.add(race.key)
                 out += intents
+        return out
+
+    def _fav_entries(self, claimed: set) -> List[Intent]:
+        """Favourites to hold to settlement, best expected return first (strategies/favourites.py). One entry per
+        race: a race any strategy holds is left alone."""
+        if "fav" not in self.cfg.enabled:
+            return []
+        picks = []
+        for race_key, fv in self.fair.items():
+            race = self.catalog.races.get(race_key)
+            if (race is None or race_key in claimed or race_key in self._blocked
+                    or self.ledger.owner(race_key) is not None):
+                continue
+            p = fav.pick(race, fv, self.quotes, self.cfg)
+            if p and self._room_for("fav", race_key, self.cfg.min_order_qty * p.price, p.exchange_id, p.side):
+                picks.append(p)
+        out: List[Intent] = []
+        for p in sorted(picks, key=lambda p: -p.ret):
+            book = self._book(p.exchange_id)
+            if book is None:  # over the budget or a failed read: try the next one
+                continue
+            i = fav.entry_intent(p, book, self.cfg)
+            if i:
+                claimed.add(p.race)
+                out.append(i)
         return out
 
     def _conv_entries(self, claimed: set, now: float) -> List[Intent]:
@@ -460,7 +495,7 @@ class Engine:
         self.books, self._book_budget = {}, self.cfg.max_books_per_tick
         claimed: set = set(getattr(self.executor, "busy_races", set)())
         intents = (self._exits(now, claimed) + self._repairs(now, claimed) + self._arb_entries(claimed)
-                   + self._conv_entries(claimed, now))
+                   + self._fav_entries(claimed) + self._conv_entries(claimed, now))
         risk_equity = self.equity("mid")
         self._roll_day(now, risk_equity)
         state = RiskState(self.ledger.cash, risk_equity, self.day_start_equity or risk_equity,

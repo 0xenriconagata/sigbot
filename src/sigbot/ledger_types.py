@@ -8,7 +8,7 @@ from typing import Optional
 @dataclass
 class Holding:
     """Shares of one side of one exchange, owned by one strategy."""
-    strategy: str  # "arb" | "conv"
+    strategy: str  # "arb" | "fav" | "conv"
     race: str
     exchange_id: str
     side: str  # "yes" | "no"
@@ -53,7 +53,8 @@ class Intent:
     action: str
     qty: int
     limit: float
-    # arb-entry | arb-exit | arb-repair | arb-unwind | conv-entry | conv-half | conv-exit | conv-stop | conv-time
+    # arb-entry | arb-exit | arb-repair | arb-unwind | fav-entry | fav-exit | fav-stop |
+    # conv-entry | conv-half | conv-exit | conv-stop | conv-time
     reason: str
     group: str = ""  # legs of one basket share a group: filled together or not at all
     fair: Optional[float] = None  # fair value of the side bought (conv entries)
