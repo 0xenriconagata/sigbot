@@ -210,6 +210,13 @@ class Engine:
         books = {e: self._book(e, force) for e in exchange_ids}
         return None if any(b is None for b in books.values()) else books  # type: ignore[return-value]
 
+    def _room_for(self, strategy: str, race: str, min_cost: float, exchange_id: Optional[str] = None,
+                  side: Optional[str] = None) -> bool:
+        """The risk limits could still approve an entry costing `min_cost` there. Asked before a candidate's books are
+        read: a race already at its caps must not spend the cycle's reads (practice review 2026-10-15: G-RI and S-MT,
+        both at their race cap, took all 6 reads in 10,449 of ~12,700 cycles)."""
+        return self.risk.room(strategy, race, self.ledger.cash, exchange_id, side) >= min_cost - 1e-9
+
     # ---- intents ----
 
     def _below_stop_since(self, h: Holding, q: Optional[Quote], now: float) -> Optional[float]:
@@ -314,7 +321,9 @@ class Engine:
             if (race.key not in claimed and race.key not in self._blocked
                     and self.ledger.owner(race.key) in (None, "arb")):
                 edge = arb.screen_entry(race, self.quotes, self.cfg)
-                if edge is not None:
+                # the cheapest possible basket: MIN_ORDER_QTY sets at the top of the books (deeper sets cost more)
+                if edge is not None and self._room_for("arb", race.key,
+                                                       self.cfg.min_order_qty * (len(race.legs) - 1 - edge)):
                     candidates.append((edge, race))
         for _, race in sorted(candidates, key=lambda c: -c[0]):
             books = self._books_for([l.exchange_id for l in race.legs])
@@ -337,7 +346,8 @@ class Engine:
                     or self.ledger.owner(race_key) is not None):
                 continue
             opps = conv.opportunities(self.catalog.races[race_key], fv, self.quotes, self.cfg)
-            if opps:
+            if opps and self._room_for("conv", race_key, self.cfg.min_order_qty * opps[0].price,
+                                       opps[0].exchange_id, opps[0].side):
                 best.append(opps[0])
         out: List[Intent] = []
         for opp in sorted(best, key=lambda o: -o.ret):

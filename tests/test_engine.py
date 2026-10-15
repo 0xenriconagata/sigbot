@@ -9,6 +9,7 @@ from sigbot.catalog import Catalog
 from sigbot.config import load_settings
 from sigbot.engine import Engine, utc_day
 from sigbot.ledger import Ledger
+from sigbot.ledger_types import Fill
 from sigbot.notify import Control, Telegram
 from sigbot.paper import PaperExecutor
 from sigbot.refs.mapping import MapRow
@@ -498,3 +499,34 @@ def test_fair_value_entries_are_off_by_default(world):
     engine, api, ledger, *_ = world
     engine.cfg = replace(engine.cfg, strategies=load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t"}).strategies)
     assert engine.tick() == [] and ledger.holdings == {}
+
+
+def test_a_race_at_its_cap_does_not_spend_the_book_reads(world):
+    engine, api, ledger, now, _ = world
+    engine.cfg = replace(engine.cfg, max_books_per_tick=2, strategies="arb")
+    ledger.apply(Fill(0, "paper", "arb", "S-OH", "od", "no", "buy", 3300, 0.47, "arb-entry"))
+    ledger.apply(Fill(0, "paper", "arb", "S-OH", "or", "no", "buy", 3300, 0.50, "arb-entry"))  # at the race cap
+    set_market(api, "od", 0.53, 0.55)
+    set_market(api, "or", 0.50, 0.52)  # Ohio: the best edge (bids sum 1.03), but no room
+    set_market(api, "d", 0.60, 0.605)
+    set_market(api, "r", 0.42, 0.425)  # Texas: bids sum 1.02
+    fills = engine.tick()
+    assert sorted((f.race, f.reason) for f in fills) == [("S-TX", "arb-entry")] * 2
+    assert api.book_reads == 2  # Texas's two books; Ohio's were never read
+
+
+def test_a_candidate_with_just_enough_room_is_still_read(world):
+    engine, api, ledger, now, _ = world
+    engine.cfg = replace(engine.cfg, strategies="arb")
+    ledger.apply(Fill(0, "paper", "arb", "S-OH", "od", "no", "buy", 3200, 0.4925, "arb-entry"))
+    ledger.apply(Fill(0, "paper", "arb", "S-OH", "or", "no", "buy", 3200, 0.50, "arb-entry"))  # 3,176: 24 left
+    set_market(api, "od", 0.55, 0.56)
+    set_market(api, "or", 0.50, 0.51)  # 25 sets cost 23.75 at the top of the books: they still fit
+    fills = engine.tick()
+    assert [(f.reason, f.qty) for f in fills] == [("arb-entry", 25)] * 2 and api.book_reads == 2
+
+
+def test_no_book_is_read_for_a_fair_value_entry_with_no_room(world):
+    engine, api, ledger, *_ = world
+    ledger.apply(Fill(0, "paper", "conv", "S-ZZ", "zz", "yes", "buy", 80_000, 0.5, "conv-entry"))  # the whole cap
+    assert engine.tick() == [] and api.book_reads == 0

@@ -248,3 +248,45 @@ def test_paper_rejects_a_side_that_is_not_lower_case():
     ex = PaperExecutor(ledger(1000.0))
     with pytest.raises(ValueError):
         ex.execute([conv(side="YES")], {"d": book("d", [(0.50, 100)], [(0.50, 100)])})
+
+
+def test_room_is_what_approve_would_allow():
+    led = ledger()
+    led.apply(Fill(0, "paper", "arb", "S-OH", "od", "no", "buy", 3300, 0.47, "arb-entry"))
+    led.apply(Fill(0, "paper", "arb", "S-OH", "or", "no", "buy", 3300, 0.50, "arb-entry"))  # 3,201: the race cap
+    rm = RiskManager(CFG, led, PARTY)
+    assert rm.room("arb", "S-OH", 100_000.0) < 0  # a basket race already at its cap: nothing more
+    assert rm.room("arb", "S-TX", 100_000.0) == pytest.approx(3200)  # 8% of the 40,000 deploy cap
+    assert rm.room("conv", "S-TX", 20_500.0) == pytest.approx(500)  # the cash floor (20,000) binds
+
+
+def test_room_counts_the_net_direction_only_for_a_named_side():
+    led = ledger()
+    for race in ["S-A", "S-B", "S-C", "S-D"]:
+        led.apply(Fill(0, "paper", "conv", race, "d2", "yes", "buy", 5000, 0.48, "x"))  # 9,600 on D
+    rm = RiskManager(CFG, led, PARTY)  # net cap 10,000 (pinned in CFG)
+    assert rm.room("conv", "S-TX", 100_000.0, "d", "yes") == pytest.approx(400)
+    assert rm.room("conv", "S-TX", 100_000.0, "r", "yes") == pytest.approx(3200)  # an R bet: the race cap binds
+    assert rm.room("conv", "S-TX", 100_000.0) == pytest.approx(3200)  # no side named: the net cap is left out
+
+
+def test_favourites_have_their_own_cap():
+    led = ledger()
+    for n in range(8):
+        led.apply(Fill(0, "paper", "fav", f"S-{n}", f"f{n}", "yes", "buy", 2104, 0.95, "fav-entry"))  # 15,990.4
+    rm = RiskManager(CFG, led, PARTY)  # favourites: 40% of 40,000 = 16,000
+    assert rm.room("fav", "S-TX", 100_000.0) == pytest.approx(9.6)
+    assert rm.room("arb", "S-TX", 100_000.0) == pytest.approx(3200)  # baskets have their own cap
+    out, notes = rm.approve([Intent("fav", "S-TX", "d", "yes", "buy", 1000, 0.95, "fav-entry")], state())
+    assert out == [] and "no room" in notes[0]  # 9.6 buys 10 shares: under the 25-share minimum
+
+
+def test_the_net_cap_shrinks_a_favourite():
+    led = ledger()
+    for race in ["S-A", "S-B", "S-C", "S-D"]:
+        led.apply(Fill(0, "paper", "fav", race, "d2", "yes", "buy", 2500, 0.96, "fav-entry"))  # 9,600 on D
+    rm = RiskManager(CFG, led, PARTY)  # net cap 10,000 (pinned in CFG)
+    out, _ = rm.approve([Intent("fav", "S-TX", "d", "yes", "buy", 1000, 0.95, "fav-entry")], state())
+    assert out[0].qty == 421  # 400 more on D at 0.95
+    out, _ = rm.approve([Intent("fav", "S-TX", "d", "no", "buy", 1000, 0.95, "fav-entry")], state())
+    assert out[0].qty == 1000  # NO on the Democrat is an R bet: it reduces the net
