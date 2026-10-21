@@ -2,8 +2,9 @@
 
 Practice: only uncontested profit of the strategies STRATEGIES lists counts towards going live (spec §4, Plan 2e).
 A realized sale is contested when it, or any buy since its holding was last opened, was checked contested; a held
-basket is contested when any of its legs' buys since then was. Live: realized profit per strategy and the equity since live trading began; for the
-gates, the bot's own P&L (`live_pnl`). For /status: what the holdings should pay at settlement (`settlement_value`).
+basket is contested when any of its legs' buys since then was. Live: realized profit per strategy and the equity
+since live trading began; for the gates, the bot's own P&L (`live_pnl`). For /status: what the holdings should pay
+at settlement (`settlement_value`).
 """
 from __future__ import annotations
 
