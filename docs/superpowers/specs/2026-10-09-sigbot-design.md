@@ -187,15 +187,18 @@ race).
 | Stage | Deploy cap (open cost) | When |
 |---|---|---|
 | `paper` | 40,000 simulated | from Plan 1 |
-| `live10` | 10,000 | after ≥ 2 days of practice with uncontested simulated P&L > 0 (realized uncontested round trips plus locked profit of uncontested baskets, as `sigbot report` prints it) and no errors |
-| `live40` | 40,000 | after 3 clean live days (no unhandled errors, no unhedged basket > 2 min, P&L ≥ 0) and `analyze` showing gaps close by the tournament moving |
-| `live80` | 80,000 | election week, if still clean |
+| `live10` | 10,000 | after ≥ 2 days of practice with uncontested simulated P&L > 0 (of the strategies `STRATEGIES` lists: realized uncontested round trips, locked profit of uncontested baskets, other uncontested open positions at their last bid, as `sigbot report` prints it) and no errors |
+| `live40` | 40,000 | after 1 clean live10 day (no unhandled errors, no unhedged basket > 2 min, P&L ≥ 0) |
+| `live80` | 80,000 | after 2 clean live40 days, P&L ≥ 0 |
 
 Gates are checked by `sigbot run` the first time a stage starts (`sigbot gate` shows the evidence);
-`FORCE_STAGE=<stage>` is the owner's override for that one stage. Errors count over the last 2 (live10) or 3 days;
-live P&L is the bot's own (realized, locked basket profit, open positions at their last bid). "No errors" means no error events: crashes, position mismatches, unhedged baskets. The gap
-condition for `live40`: of the gaps that closed, the tournament's price did at least half of the closing on average.
-`live80` opens from `LIVE80_FROM` (Nov 1).
+`FORCE_STAGE=<stage>` is the owner's override for that one stage. Errors count over the last 2 days (live10), the
+last day (live40) or the last 2 days (live80);
+live P&L is the bot's own (realized, locked basket profit, open positions at their last bid). "No errors" means no
+error events: crashes, position mismatches, unhedged baskets.
+**Amended 2026-10-20 (Plan 2e):** with 14 days left the ladder was shortened (it was 3 days per stage), the live40
+gap study dropped (it tested the fair-value short holds, now off) and the live80 date (`LIVE80_FROM`, Nov 1) dropped
+(it was for election-week fair-value risk).
 
 Limits are always enforced in code (`risk.py`) and override the strategies:
 - Cash ≥ 20,000.

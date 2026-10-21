@@ -4,7 +4,6 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import MISSING, dataclass, field, fields
-from datetime import date
 from pathlib import Path
 from typing import Mapping, Optional
 
@@ -29,7 +28,6 @@ class Settings:
     sig_base_url: str = "https://www.thesuper.market/api/v1"
     stage: str = "paper"
     force_stage: str = ""  # a live stage to start although its gate is closed (see gate.py): the owner's call
-    live80_from: str = "2026-11-01"  # live80 is for election week
     # API budget per minute (the account limit is 100 reads + 30 writes, shared by all keys)
     read_budget: int = 80
     write_budget: int = 25
@@ -213,10 +211,6 @@ def _validate(s: Settings) -> None:
             raise ConfigError(f"{name.upper()} must be between 0 and 1, not {v!r}")
 
     # Budget ceiling checks (account per-minute limits)
-    try:
-        date.fromisoformat(s.live80_from)
-    except ValueError as e:
-        raise ConfigError(f"LIVE80_FROM must be a date like 2026-11-01, not {s.live80_from!r}") from e
     if s.force_stage not in ("", "0", "live10", "live40", "live80"):
         raise ConfigError(f"FORCE_STAGE names the one live stage to start although its gate is closed (live10, live40 "
                           f"or live80), not {s.force_stage!r}")

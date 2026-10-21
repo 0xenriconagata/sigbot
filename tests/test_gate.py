@@ -61,30 +61,38 @@ def test_live10_stays_closed_after_a_practice_loss_or_an_error(tmp_path):
     assert [ok for ok, _ in g.checks] == [True, True, False] and "1: crash" in g.text()
 
 
-def test_live40_needs_three_clean_profitable_live10_days_and_the_gap_study(tmp_path):
+def test_live40_opens_after_one_clean_profitable_day_of_live10(tmp_path):
     c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
     assert "live10 has never run" in gate.check("live40", store, c, T0).text()
     live(store, "live10", T0, pnl=300.0)
-    now = T0 + 3.2 * DAY
-    assert not gate.check("live40", store, c, now).ok  # no closed gap episodes: the study says nothing yet
-    assert not gate.check("live40", store, c, now, lambda: 0.3).ok
-    g = gate.check("live40", store, c, now, lambda: 0.65)
-    assert g.ok and "+300" in g.text() and "65%" in g.text()
-    store.record_event(T0 + DAY, "error", "unhedged-basket", "S-OH")
-    assert not gate.check("live40", store, c, now, lambda: 0.65).ok
+    g = gate.check("live40", store, c, T0 + 0.9 * DAY)
+    assert not g.ok and "0.9 days in live10 (need 1)" in g.text()
+    g = gate.check("live40", store, c, T0 + 1.1 * DAY)
+    assert g.ok and "+300" in g.text() and "no error events in the last day" in g.text()
+    assert "gap study" not in g.text()
 
 
 def test_live40_stays_closed_while_live_pnl_is_negative(tmp_path):
     c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
     live(store, "live10", T0, pnl=-100.0)
-    assert not gate.check("live40", store, c, T0 + 4 * DAY, lambda: 0.9).ok
+    assert not gate.check("live40", store, c, T0 + 2 * DAY).ok
 
 
-def test_live80_waits_for_election_week(tmp_path):
+def test_only_a_recent_error_closes_the_live40_gate(tmp_path):
+    c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
+    live(store, "live10", T0, pnl=300.0)
+    store.record_event(T0 + 0.1 * DAY, "error", "unhedged-basket", "S-OH")
+    assert gate.check("live40", store, c, T0 + 1.6 * DAY).ok  # 1.5 days old: outside the last day
+    store.record_event(T0 + 1.1 * DAY, "error", "crash", "RuntimeError")
+    assert not gate.check("live40", store, c, T0 + 1.6 * DAY).ok
+
+
+def test_live80_opens_after_two_clean_days_of_live40_with_no_date_limit(tmp_path):
     c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
     live(store, "live40", T0 + 6 * DAY, pnl=1_100.0)
-    assert not gate.check("live80", store, c, T0 + 9.5 * DAY).ok  # Oct 21: not yet
-    assert gate.check("live80", store, c, datetime(2026, 11, 1, 1, tzinfo=timezone.utc).timestamp()).ok
+    assert not gate.check("live80", store, c, T0 + 7.9 * DAY).ok
+    g = gate.check("live80", store, c, T0 + 8.1 * DAY)  # Oct 20: long before election week
+    assert g.ok and "no error events in the last 2 days" in g.text()
 
 
 def test_run_refuses_a_live_stage_whose_gate_is_closed_before_any_network_call(tmp_path, capsys):
@@ -95,15 +103,15 @@ def test_run_refuses_a_live_stage_whose_gate_is_closed_before_any_network_call(t
 
 def test_a_stage_entered_once_is_not_asked_again(tmp_path, capsys):
     store = Store(tmp_path / "db.sqlite")
-    assert cli.open_stage(cfg(tmp_path, stage="live10", force_stage="live10"), store, {}, None) is True
+    assert cli.open_stage(cfg(tmp_path, stage="live10", force_stage="live10"), store) is True
     gate.enter(store, "live10", T0)
     capsys.readouterr()
-    assert cli.open_stage(cfg(tmp_path, stage="live10"), store, {}, None) is True  # entered: never asked again
+    assert cli.open_stage(cfg(tmp_path, stage="live10"), store) is True  # entered: never asked again
     assert capsys.readouterr().out == ""
 
 
 def test_paper_needs_no_gate(tmp_path):
-    assert cli.open_stage(cfg(tmp_path), Store(tmp_path / "db.sqlite"), {}, None) is True
+    assert cli.open_stage(cfg(tmp_path), Store(tmp_path / "db.sqlite")) is True
 
 
 def test_gate_command_shows_the_next_stage(tmp_path, capsys):
@@ -132,19 +140,6 @@ def test_report_adds_live_results(tmp_path, capsys):
     assert "conv +2" in out and "conv-entry 1" in out and "Error events since live trading began: 0" in out
 
 
-def test_live80_from_must_be_a_date():
-    with pytest.raises(ConfigError):
-        load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "LIVE80_FROM": "election week"})
-
-
-def test_an_error_older_than_the_last_three_days_no_longer_closes_the_gate(tmp_path):
-    c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
-    live(store, "live10", T0)
-    store.record_event(T0 + 0.5 * DAY, "error", "reconcile-mismatch", "S-TX")
-    assert not gate.check("live40", store, c, T0 + 3.2 * DAY, lambda: 0.65).ok
-    assert gate.check("live40", store, c, T0 + 3.6 * DAY, lambda: 0.65).ok  # three clean days since
-
-
 def test_live_pnl_counts_a_held_basket_at_its_locked_profit_not_at_the_bid(tmp_path):
     c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
     live(store, "live10", T0)
@@ -153,7 +148,7 @@ def test_live_pnl_counts_a_held_basket_at_its_locked_profit_not_at_the_bid(tmp_p
     led = Ledger(store, "live", 99_500.0)
     for ex, px in (("od", 0.47), ("or", 0.50)):
         led.apply(Fill(T0 + 60, "live", "arb", "S-OH", ex, "no", "buy", 100, px, "arb-entry"))
-    g = gate.check("live40", store, c, T0 + 3.2 * DAY, lambda: 0.65)
+    g = gate.check("live40", store, c, T0 + 3.2 * DAY)
     assert g.ok and "live P&L +3" in g.text()  # 100 sets pay 100 and cost 97
 
 
@@ -163,14 +158,14 @@ def test_an_open_fair_value_position_counts_at_its_last_recorded_bid(tmp_path):
     Ledger(store, "live", 99_500.0).apply(Fill(T0 + 60, "live", "conv", "S-TX", "d", "yes", "buy", 1000, 0.58,
                                                "conv-entry"))
     store.record_sig_quotes(T0 + 3 * DAY, [Quote("d", "m", 0.50, 0.52, None)])
-    g = gate.check("live40", store, c, T0 + 3.2 * DAY, lambda: 0.65)
+    g = gate.check("live40", store, c, T0 + 3.2 * DAY)
     assert not g.ok and "live P&L -80" in g.text()
 
 
 def test_force_stage_overrides_only_the_stage_it_names(tmp_path):
     store = Store(tmp_path / "db.sqlite")
-    assert cli.open_stage(cfg(tmp_path, stage="live40", force_stage="live10"), store, {}, None) is False
-    assert cli.open_stage(cfg(tmp_path, stage="live10", force_stage="live10"), store, {}, None) is True
+    assert cli.open_stage(cfg(tmp_path, stage="live40", force_stage="live10"), store) is False
+    assert cli.open_stage(cfg(tmp_path, stage="live10", force_stage="live10"), store) is True
 
 
 def test_force_stage_must_name_a_live_stage():

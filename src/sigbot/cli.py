@@ -186,18 +186,12 @@ def _legs(catalog: Catalog) -> Dict[str, Dict[str, str]]:
     return {race: {l.party: l.exchange_id for l in r.legs} for race, r in catalog.races.items()}
 
 
-def _gate(stage: str, cfg: Settings, store: Store, mapping, api: SigApi) -> gate.Gate:
-    share = lambda: analyze.share_by_tournament(  # noqa: E731  (read only by the live40 gate: costs reads)
-        analyze.collect(store, mapping, _legs(Catalog.build(api.markets())), cfg))
-    return gate.check(stage, store, cfg, time.time(), share)
-
-
-def open_stage(cfg: Settings, store: Store, mapping, api: SigApi) -> bool:
+def open_stage(cfg: Settings, store: Store) -> bool:
     """A live stage starts through its gate, checked until the stage has started (cmd_run enters it once the key has
     shown it may trade). FORCE_STAGE=<that stage> overrides a closed gate for that stage only."""
     if not cfg.live or gate.entered(store, cfg.stage) is not None:
         return True
-    g = _gate(cfg.stage, cfg, store, mapping, api)
+    g = gate.check(cfg.stage, store, cfg, time.time())
     print(g.text())
     if g.ok:
         return True
@@ -213,7 +207,7 @@ def cmd_run(cfg: Settings) -> int:
     mapping = by_race(_mapping(cfg))  # a bad mapping.csv fails before any network call
     store = Store(cfg.db_path)
     api = make_api(cfg)
-    if not open_stage(cfg, store, mapping, api):
+    if not open_stage(cfg, store):
         return 2  # a configuration matter: systemd does not restart it
     setup_logging(cfg.log_path)
     catalog = Catalog.build(api.markets())
@@ -305,7 +299,7 @@ def cmd_gate(cfg: Settings) -> int:
     if stage is None:
         print("live80 is the last stage.")
         return 0
-    print(_gate(stage, cfg, store, by_race(_mapping(cfg)), make_api(cfg)).text())
+    print(gate.check(stage, store, cfg, time.time()).text())
     return 0
 
 

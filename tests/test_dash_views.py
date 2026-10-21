@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from sigbot import gate
 from sigbot.config import load_settings
 from sigbot.dash import views
 from sigbot.feed.store import FeedStore
@@ -225,13 +226,14 @@ def test_health_counts_the_last_day_and_hides_secrets():
     assert h["orders"] == [] and h["gate"]["stage"] == "live10" and h["gate"]["open"] is False
 
 
-def test_the_live40_gate_leaves_the_gap_study_to_sigbot_gate():
+def test_the_dashboards_live40_gate_is_the_one_sigbot_gate_checks():
     store, _ = book("live", 0.0)
     store.set_kv("stage:entered:live10", repr(DAY1 - 4 * 86400))
-    g = views.next_gate(store, replace(CFG, stage="live10"), DAY1)
-    assert g["stage"] == "live40" and g["open"] is None and all(c["ok"] for c in g["checks"][:-1])
-    assert g["checks"][-1] == {"ok": None, "text": "gap study: run `sigbot gate` on the server (it needs the "
-                                                   "market list from the API)"}
+    cfg = replace(CFG, stage="live10")
+    g = views.next_gate(store, cfg, DAY1)
+    found = gate.check("live40", store, cfg, DAY1)
+    assert g["stage"] == "live40" and g["open"] is found.ok and isinstance(g["open"], bool)
+    assert g["checks"] == [{"ok": ok, "text": text} for ok, text in found.checks]
 
 
 def test_a_live40_gate_whose_stage_never_ran_keeps_its_only_check():

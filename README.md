@@ -143,8 +143,8 @@ Live trading sends real orders with your tournament balance, from the server onl
    `/opt/sigbot/.env` replace `SIG_API_KEY` with it and set `STAGE=live10`, then
    `systemctl restart sigbot sigbot-feed` (both read the key; the dashboard notices the change by itself).
    Telegram's start message now says `LIVE stage=live10`. Then revoke the old read-only key on the site.
-3. Moving up: when `sigbot gate` shows the next gate OPEN (live40: 3 clean days in live10, live P&L >= 0 and the
-   gap study; live80: the same in live40, from Nov 1), set `STAGE` to it and restart. A gate is checked once, when
+3. Moving up: when `sigbot gate` shows the next gate OPEN (live40: 1 clean day in live10 and live P&L >= 0;
+   live80: 2 clean days in live40 and live P&L >= 0), set `STAGE` to it and restart. A gate is checked once, when
    its stage first starts. `FORCE_STAGE=live40` (for example) in `.env` starts that one stage although its gate is
    closed: your call. It does not open any later stage.
 

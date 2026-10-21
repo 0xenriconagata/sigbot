@@ -35,7 +35,6 @@ STOPPED_S = 300.0  # late up to this; stopped beyond
 DAY = 86_400.0
 RECENT = 10  # trades on the overview
 EVENTS = 5  # warnings and errors on the overview
-GAP_STUDY = "gap study: run `sigbot gate` on the server (it needs the market list from the API)"
 
 
 def utc_day(ts: float) -> str:
@@ -288,18 +287,12 @@ def redact(text: str, cfg: Settings) -> str:
 
 
 def next_gate(store: Store, cfg: Settings, now: float) -> Optional[Dict[str, Any]]:
-    """The gate `sigbot gate` shows (the next stage's), except the live40 gap study: it needs the market list from
-    the API, which the dashboard never calls, so its check is left to `sigbot gate`."""
+    """The gate `sigbot gate` shows: the next stage's."""
     stage = cfg.stage if cfg.live and gate.entered(store, cfg.stage) is None else gate.NEXT.get(cfg.stage)
     if stage is None:
         return None
-    found = gate.check(stage, store, cfg, now).checks
-    checks: List[Dict[str, Any]] = [{"ok": ok, "text": text} for ok, text in found]
-    if stage == "live40" and checks and checks[-1]["text"].startswith("gap study"):
-        checks[-1] = {"ok": None, "text": GAP_STUDY}
-    known = [c["ok"] for c in checks if c["ok"] is not None]
-    is_open = False if not all(known) else (None if len(known) < len(checks) else True)
-    return {"stage": stage, "open": is_open, "checks": checks}
+    g = gate.check(stage, store, cfg, now)
+    return {"stage": stage, "open": g.ok, "checks": [{"ok": ok, "text": text} for ok, text in g.checks]}
 
 
 def health(store: Store, cfg: Settings, mode: str, now: float) -> Dict[str, Any]:

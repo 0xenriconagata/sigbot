@@ -2,11 +2,11 @@
 
   live10  at least 2 days of practice, uncontested simulated P&L above 0 (of the strategies STRATEGIES lists, open
           positions at their last bid: report.practice_results), and no error events in the last 2 days;
-  live40  at least 3 days in live10, no error events (crashes, position mismatches, unhedged baskets) in the last
-          3 days, the bot's live P&L >= 0, and the gap study showing the tournament's price doing at least half
-          of the closing (what pays a fair-value trade);
-  live80  at least 3 days in live40, no error events in the last 3 days, live P&L >= 0, and not before
-          LIVE80_FROM (election week).
+  live40  at least 1 day in live10, no error events (crashes, position mismatches, unhedged baskets) in the last
+          day, and the bot's live P&L >= 0;
+  live80  at least 2 days in live40, no error events in the last 2 days, and live P&L >= 0.
+Plan 2e shortened the ladder (14 days were left) and dropped the live40 gap study (it tested the fair-value short
+holds, which are off) and the live80 date (it was for election-week fair-value risk).
 Live P&L is the bot's own (report.live_pnl): realized, locked basket profit, open positions at their last bid; not
 the owner's positions, and not baskets marked down by the spread.
 A gate is checked when `sigbot run` starts a stage; once live trading in it has begun, a restart (a crash, a
@@ -16,8 +16,7 @@ owner's call (it does not carry over to the next stage).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
-from typing import Callable, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 from .config import Settings
 from .report import live_pnl, practice_results
@@ -26,7 +25,7 @@ from .store import Store
 DAY = 86_400.0
 NEXT = {"paper": "live10", "live10": "live40", "live40": "live80"}
 PREVIOUS = {"live10": "paper", "live40": "live10", "live80": "live40"}
-TOURNAMENT_SHARE = 0.5  # live40: the tournament's price must do at least half of the closing
+DAYS_IN_PREVIOUS = {"live40": 1.0, "live80": 2.0}  # days of clean, profitable trading in the stage before
 
 
 @dataclass
@@ -61,9 +60,7 @@ def _clean(store: Store, since: float, what: str) -> Tuple[bool, str]:
     return not errors, f"no error events {what}" + (f" ({len(errors)}: {', '.join(kinds)})" if errors else "")
 
 
-def check(stage: str, store: Store, cfg: Settings, now: float,
-          tournament_share: Callable[[], Optional[float]] = lambda: None) -> Gate:
-    """`tournament_share` (read only for live40): the average share of gap closing done by the tournament's price."""
+def check(stage: str, store: Store, cfg: Settings, now: float) -> Gate:
     g = Gate(stage)
     if stage == "paper":
         return g
@@ -81,20 +78,11 @@ def check(stage: str, store: Store, cfg: Settings, now: float,
     if since is None:
         g.checks.append((False, f"{prev} has never run"))
         return g
-    days = (now - since) / DAY
-    g.checks.append((days >= 3, f"{days:.1f} days in {prev} (need 3)"))
-    g.checks.append(_clean(store, max(since, now - 3 * DAY), "in the last 3 days"))
+    days, need = (now - since) / DAY, DAYS_IN_PREVIOUS[stage]
+    g.checks.append((days >= need, f"{days:.1f} days in {prev} (need {need:g})"))
+    g.checks.append(_clean(store, max(since, now - need * DAY),
+                           "in the last day" if need == 1 else f"in the last {need:g} days"))
     pnl = live_pnl(store)
     g.checks.append((pnl >= 0, f"live P&L {pnl:+,.0f} (realized, locked basket profit, open positions at their last "
                                "bid; need >= 0)"))
-    if stage == "live40":
-        share = tournament_share()
-        g.checks.append((share is not None and share >= TOURNAMENT_SHARE,
-                         "gap study: " + ("no closed gaps yet" if share is None else
-                                          f"the tournament's price did {share:.0%} of the closing")
-                         + f" (need {TOURNAMENT_SHARE:.0%})"))
-    else:
-        today = datetime.fromtimestamp(now, timezone.utc).date()
-        opens = date.fromisoformat(cfg.live80_from)
-        g.checks.append((today >= opens, f"today {today} (opens {opens}, election week)"))
     return g
