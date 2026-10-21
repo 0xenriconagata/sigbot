@@ -13,8 +13,9 @@ from .catalog import STATES
 
 # Most SUSQies the bot may have at work (open cost basis) in each stage.
 STAGE_CAPS = {"paper": 40_000.0, "live10": 10_000.0, "live40": 40_000.0, "live80": 80_000.0}
-# Strategies that can open positions: baskets, favourites held to settlement, fair-value short holds.
-STRATEGY_NAMES = frozenset({"arb", "fav", "conv"})
+# Strategies that can open positions: baskets, favourites held to settlement (fair-value short holds, "conv",
+# were removed 2026-10-21: what they still hold is held to settlement).
+STRATEGY_NAMES = frozenset({"arb", "fav"})
 
 
 class ConfigError(ValueError):
@@ -63,7 +64,7 @@ class Settings:
     daily_loss_frac: float = 0.03
     min_order_qty: int = 25
     paper_start_cash: float = 100_000.0
-    # which strategies may open new positions (arb, fav, conv); whatever any strategy holds is always managed
+    # which strategies may open new positions (arb, fav); whatever any strategy holds is always managed
     strategies: str = "arb,fav"
     # live trading: orders take what the book shows; a remainder rests LIVE_ORDER_EXPIRY_S, then expires
     live_order_expiry_s: float = 15.0
@@ -81,18 +82,6 @@ class Settings:
     # most break-even + ARB_REPAIR_SLACK each; otherwise the excess is sold
     arb_repair_s: float = 120.0
     arb_repair_slack: float = 0.02
-    # convergence (fair-value trades, short holds)
-    conv_min_edge: float = 0.02
-    conv_unc_mult: float = 1.0
-    conv_kelly: float = 0.25
-    conv_take_half_at: float = 0.5
-    conv_exit_band: float = 0.005
-    conv_stop: float = 0.03  # fair value falls this far below the fair value at entry
-    conv_price_stop: float = 0.05  # the tournament's own bid falls this far below the fair value at entry
-    conv_max_hold_h: float = 72.0  # time stop: after this, exit at the bid once it is within the uncertainty
-    conv_stop_cooldown_h: float = 12.0  # no new entry in a race this long after a stop there (0 = no cooldown)
-    conv_stop_confirm_s: float = 120.0  # a price stop the last trade does not confirm: the bid must stay down this long
-    conv_depth_frac: float = 0.5
     # favourites held to settlement (strategies/favourites.py): a side whose fair value is >= FAV_MIN_FAIR, bought at
     # least FAV_MIN_EDGE + its uncertainty under it; FAV_STAKE_FRAC of the deploy cap per race (half with one source),
     # FAV_CAP_FRAC of it in all; sold when the tournament bids the fair value or the fair value falls under
@@ -186,14 +175,13 @@ def _validate(s: Settings) -> None:
 
     positive = ("read_budget", "write_budget", "sig_poll_s", "ref_poll_s", "ref_max_age_s", "min_order_qty",
                 "paper_start_cash", "arb_max_sets", "kalshi_min_oi", "poly_min_depth", "catalog_refresh_s",
-                "fair_outage_alert_s", "conv_max_hold_h", "arb_min_profit", "conv_min_edge", "conv_stop",
-                "live_order_expiry_s", "max_orders_per_tick", "arb_repair_s", "reconcile_s", "conv_stop_confirm_s",
-                "fav_sizing_cap")
-    non_negative = ("conv_exit_band", "conv_unc_mult", "cash_floor", "max_books_per_tick", "conv_stop_cooldown_h")
+                "fair_outage_alert_s", "arb_min_profit", "live_order_expiry_s", "max_orders_per_tick", "arb_repair_s",
+                "reconcile_s", "fav_sizing_cap")
+    non_negative = ("cash_floor", "max_books_per_tick")
     fractions = ("race_cap_frac", "arb_cap_frac", "net_cap_frac", "daily_loss_frac", "arb_depth_frac",
-                 "arb_capital_bound_frac", "arb_early_share", "conv_kelly", "conv_take_half_at", "conv_depth_frac",
-                 "conv_price_stop", "ref_max_spread", "ref_max_other", "ref_max_disagree", "arb_repair_slack",
-                 "fav_cap_frac", "fav_min_fair", "fav_min_edge", "fav_exit_fair", "fav_stake_frac", "fav_depth_frac")
+                 "arb_capital_bound_frac", "arb_early_share", "ref_max_spread", "ref_max_other", "ref_max_disagree",
+                 "arb_repair_slack", "fav_cap_frac", "fav_min_fair", "fav_min_edge", "fav_exit_fair", "fav_stake_frac",
+                 "fav_depth_frac")
 
     for name in positive:
         v = getattr(s, name)
@@ -221,7 +209,7 @@ def _validate(s: Settings) -> None:
         raise ConfigError(f"READ_BUDGET must be <= 100 and WRITE_BUDGET <= 30 (the account's per-minute limits), not {s.read_budget}/{s.write_budget}")
     unknown = s.enabled - STRATEGY_NAMES
     if unknown:
-        raise ConfigError(f"STRATEGIES lists {', '.join(sorted(unknown))}: the strategies are arb, fav and conv")
+        raise ConfigError(f"STRATEGIES lists {', '.join(sorted(unknown))}: the strategies are arb and fav")
     states = s.fav_skipped - set(STATES.values())
     if states:
         raise ConfigError(f"FAV_SKIP_STATES lists {', '.join(sorted(states))}: use two-letter state codes like CA")

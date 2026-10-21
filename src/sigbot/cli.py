@@ -7,15 +7,13 @@
   sigbot run          the 24/7 loop: practice (STAGE=paper) or live (live10 / live40 / live80, each through its gate)
   sigbot gate         is the next stage open? (the evidence the gate reads, check by check)
   sigbot report       practice results (contested fills, uncontested simulated P&L), then live results
-  sigbot analyze      from the recorded quotes: how often and how fast tournament prices close gaps to real money
-  sigbot history      the same study on hourly history since Oct 1 (tournament trades against Kalshi), ~10 minutes
   sigbot feed         the realtime feed recorder (Plan 2b; its own service on the server): records the books and
                       trades the feed pushes, checked against the REST prices, in data/feed.db. It never trades
   sigbot feed-report  what the feed has recorded, and whether it is ready for election night
   sigbot dash         the dashboard (Plan 2c; its own service on the server): a private page on 127.0.0.1:8080
                       with the bot's state, positions, trades and results, updated while open. View only
 
-`check`, `map`, `report` and `analyze` share the account's read budget with a running `sigbot run`
+`check`, `map` and `report` share the account's read budget with a running `sigbot run`
 (100 reads a minute for every key); run them sparingly while the bot is live.
 """
 from __future__ import annotations
@@ -30,11 +28,11 @@ from collections import Counter
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 import httpx
 
-from . import analyze, gate, history
+from . import gate
 from .catalog import Catalog, office
 from .config import ConfigError, Settings, check_dash, check_feed, load_settings
 from .dash import server as dash_server
@@ -57,10 +55,6 @@ from .report import fav_fair_now, favourites_line, live_results, practice_result
 from .sig.api import SigApi
 from .sig.client import KEY_PROBLEMS, SigClient, SigError
 from .store import Store
-
-
-HISTORY_FROM = datetime(2026, 10, 1, tzinfo=timezone.utc).timestamp()  # the tournament began
-HISTORY_READS_PER_MIN = 20  # a running bot needs about 40 of the account's 100 reads a minute
 
 
 def setup_logging(path: Path) -> None:
@@ -182,10 +176,6 @@ def cmd_verify(cfg: Settings) -> int:
     return 1 if bad else 0
 
 
-def _legs(catalog: Catalog) -> Dict[str, Dict[str, str]]:
-    return {race: {l.party: l.exchange_id for l in r.legs} for race, r in catalog.races.items()}
-
-
 def open_stage(cfg: Settings, store: Store) -> bool:
     """A live stage starts through its gate, checked until the stage has started (cmd_run enters it once the key has
     shown it may trade). FORCE_STAGE=<that stage> overrides a closed gate for that stage only."""
@@ -246,7 +236,7 @@ def cmd_run(cfg: Settings) -> int:
 
 def _holding_lines(holdings) -> List[str]:
     return [f"  {h.strategy:4} {h.race:10} ex {h.exchange_id:>6} {h.side.upper():3} {h.qty:>8.0f} @ {h.avg:.3f}"
-            f"{' (half taken)' if h.half_taken else ''}" for h in sorted(holdings, key=lambda h: h.key)]
+            for h in sorted(holdings, key=lambda h: h.key)]
 
 
 def cmd_report(cfg: Settings) -> int:
@@ -300,26 +290,6 @@ def cmd_gate(cfg: Settings) -> int:
         print("live80 is the last stage.")
         return 0
     print(gate.check(stage, store, cfg, time.time()).text())
-    return 0
-
-
-def cmd_analyze(cfg: Settings) -> int:
-    store = Store(cfg.db_path)
-    mapping = by_race(_mapping(cfg))
-    print(analyze.run(store, mapping, _legs(Catalog.build(make_api(cfg).markets())), cfg))
-    return 0
-
-
-def cmd_history(cfg: Settings) -> int:
-    mapping = by_race(_mapping(cfg))
-    client = SigClient(cfg.sig_api_key, cfg.sig_base_url, HISTORY_READS_PER_MIN, cfg.write_budget)
-    api = SigApi(client, cfg.tournament_slug)
-    legs = _legs(Catalog.build(api.markets()))
-    n = sum(1 for race, rows in mapping.items() for r in rows
-            if r.kalshi and r.status != "off" and legs.get(race, {}).get(r.party))
-    print(f"Reading the history of {n} parties (about {n / HISTORY_READS_PER_MIN:.0f} minutes at "
-          f"{HISTORY_READS_PER_MIN} reads a minute, so a running bot keeps its budget)...")
-    print(history.run(api, KalshiClient(), mapping, legs, cfg, HISTORY_FROM, time.time()))
     return 0
 
 
@@ -379,7 +349,7 @@ def cmd_dash(cfg: Settings) -> int:
 
 
 COMMANDS = {"check": cmd_check, "map": cmd_map, "verify-map": cmd_verify, "run": cmd_run, "gate": cmd_gate,
-            "report": cmd_report, "analyze": cmd_analyze, "history": cmd_history, "feed": cmd_feed,
+            "report": cmd_report, "feed": cmd_feed,
             "feed-report": cmd_feed_report, "dash": cmd_dash}
 
 

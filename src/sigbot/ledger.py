@@ -58,7 +58,7 @@ class Ledger:
             raise ValueError(f"bad fill: action {f.action!r}, qty {f.qty!r}")
         key = (f.strategy, f.race, f.exchange_id, f.side)
         old = self.holdings.get(key)
-        h = replace(old) if old else Holding(f.strategy, f.race, f.exchange_id, f.side, 0.0, 0.0, False, f.ts)
+        h = replace(old) if old else Holding(f.strategy, f.race, f.exchange_id, f.side, 0.0, 0.0, f.ts)
         cash, realized = self.cash, 0.0
         if f.action == "buy":
             if f.fair is not None:  # fair value at entry, averaged over the shares bought
@@ -70,13 +70,11 @@ class Ledger:
         else:
             if old is None or h.qty < f.qty - 1e-9:
                 raise ValueError(f"cannot sell {f.qty} of {key}: holding {0 if old is None else old.qty}")
-            avg, before = h.avg, h.qty
+            avg = h.avg
             realized = f.qty * (f.price - avg)
             h.qty -= f.qty
             h.cost -= f.qty * avg
             cash += f.qty * f.price
-            if f.reason == "conv-half" and f.qty >= int(before) // 2:  # only a complete half counts
-                h.half_taken = True
         self._commit(h, cash, f)
         return realized
 
@@ -106,16 +104,6 @@ class Ledger:
         self.store.set_cash(self.mode, amount)
         self.cash = amount
         return drift
-
-    def mark_half_taken(self, key: tuple) -> None:
-        """A live half-exit can fill in pieces (at placement, then while resting): the executor marks the half
-        taken once the whole order has filled."""
-        h = self.holdings.get(key)
-        if h is None or h.half_taken:
-            return
-        h = replace(h, half_taken=True)
-        self.store.save_holding(self.mode, h)
-        self.holdings[key] = h
 
     def net_by_exchange(self) -> Dict[str, float]:
         """Shares per exchange as the exchange counts them: YES positive, NO negative."""

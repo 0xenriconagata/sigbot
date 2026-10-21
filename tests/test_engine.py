@@ -18,8 +18,8 @@ from sigbot.refs.models import RefQuote
 from sigbot.sig.models import Book, Level, MarketInfo, Quote
 from sigbot.store import Store
 
-# This file tests fair-value short holds and the pre-Plan-2d caps: it switches them back on.
-CFG = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "KILL_FILE": "no.KILL", "STRATEGIES": "arb,conv",
+# This file keeps the pre-Plan-2d caps it was written for.
+CFG = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "KILL_FILE": "no.KILL",
                      "ARB_CAP_FRAC": "0.30", "NET_CAP_FRAC": "0.25"})
 CATALOG = Catalog.build([
     MarketInfo("m1", "Will the Democratic Party win the Texas Senate?", "open", ("d",), None),
@@ -74,34 +74,22 @@ def set_market(api, ex, bid, ask, bid_qty=1000, ask_qty=1000):
 
 @pytest.fixture
 def world():
+    """Texas with a favourite: Kalshi prices the Democrat at 0.955 (one source: Polymarket is silent, so the bar is
+    0.015 + an uncertainty of 0.015), and the tournament sells D YES at 0.91."""
     now = [1_000_000.0]
     clock = lambda: now[0]
-    refs_k = FakeRefs({"KD": RefQuote("kalshi", "KD", 0.62, 0.63, 1e6, now[0]),
-                       "KR": RefQuote("kalshi", "KR", 0.37, 0.38, 1e6, now[0])})
+    refs_k = FakeRefs({"KD": RefQuote("kalshi", "KD", 0.95, 0.96, 1e6, now[0]),
+                       "KR": RefQuote("kalshi", "KR", 0.04, 0.05, 1e6, now[0])})
     refs_p = FakeRefs({})
     api = FakeApi()
-    set_market(api, "d", 0.58, 0.585)  # fair 0.625: 4 points cheap, the bid a tick above its price stop (0.575)
-    set_market(api, "r", 0.42, 0.44)
+    set_market(api, "d", 0.90, 0.91)
+    set_market(api, "r", 0.05, 0.06)
     set_market(api, "od", 0.50, 0.52)
     set_market(api, "or", 0.47, 0.49)
     ledger = Ledger(Store(":memory:"), "paper", 100_000.0)
     engine = Engine(CFG, api, CATALOG, MAPPING, refs_k, refs_p, ledger.store, ledger, PaperExecutor(ledger, clock),
                     Telegram("", ""), Control(), clock=clock)
     return engine, api, ledger, now, refs_k
-
-
-def test_fair_value_entry_then_exit(world):
-    engine, api, ledger, now, refs = world
-    fills = engine.tick()
-    assert [(f.race, f.reason, f.side) for f in fills] == [("S-TX", "conv-entry", "yes")]
-    held = ledger.of("conv")[0]
-    assert held.exchange_id == "d" and held.qty > 0
-    # SIG catches up with the fair value: the bot sells at a profit
-    now[0] += 10
-    set_market(api, "d", 0.62, 0.63)
-    fills = engine.tick()
-    assert [f.reason for f in fills] == ["conv-exit"]
-    assert ledger.holdings == {} and ledger.cash > 100_000
 
 
 def test_arbitrage_basket_bought_held_and_sold(world):
@@ -186,12 +174,12 @@ def test_loss_baseline_survives_a_restart(world):
 
 def test_exits_bypass_the_book_budget(world):
     engine, api, ledger, now, _ = world
-    engine.tick()  # opens the Texas position
+    engine.tick()  # buys the Texas favourite
     engine.cfg = engine.cfg.__class__(**{**engine.cfg.__dict__, "max_books_per_tick": 0})
     now[0] += 10
     api.book_reads = 0
-    set_market(api, "d", 0.62, 0.63)
-    assert [f.reason for f in engine.tick()] == ["conv-exit"] and api.book_reads == 1
+    set_market(api, "d", 0.955, 0.96)  # the tournament bids the fair value: sold
+    assert [f.reason for f in engine.tick()] == ["fav-exit"] and api.book_reads == 1
 
 
 def test_stop_request_is_handed_over_once(world):
@@ -204,22 +192,10 @@ def test_stop_request_is_handed_over_once(world):
     assert engine.executor.cancels == 1
 
 
-def test_price_stop_works_without_reference_prices(world):
-    engine, api, ledger, now, refs = world
-    engine.tick()  # buys D YES at 0.585 with fair 0.625
-    assert ledger.of("conv")[0].fair_entry == pytest.approx(0.6255, abs=0.001)
-    refs.q = {}  # references gone
-    now[0] += 200  # beyond REF_MAX_AGE_S
-    api.q["d"] = Quote("d", "m", 0.55, 0.56, 0.55)  # bid and last 7 pts under the fair value at entry
-    api.b["d"] = Book("d", (Level(0.55, 1000),), (Level(0.56, 1000),))
-    fills = engine.tick()
-    assert engine.fair == {} and [f.reason for f in fills] == ["conv-stop"] and ledger.holdings == {}
-
-
 def test_catalog_refresh_settles_holdings(world):
     engine, api, ledger, now, _ = world
     engine.tick()  # buys D YES in Texas
-    held = ledger.of("conv")[0]
+    held = ledger.of("fav")[0]
     cost, qty = held.cost, held.qty
     api.market_list = [MarketInfo("m1", "Will the Democratic Party win the Texas Senate?", "settled", ("d",), "YES"),
                        MarketInfo("m2", "Will the Republican Party win the Texas Senate?", "settled", ("r",), "NO"),
@@ -234,9 +210,9 @@ def test_catalog_refresh_settles_holdings(world):
 
 def test_contested_paper_fills_are_recorded(world):
     engine, api, ledger, now, _ = world
-    engine.tick()  # buys at 0.585
+    engine.tick()  # buys at 0.91
     now[0] += 10
-    set_market(api, "d", 0.56, 0.60)  # the 0.585 ask is gone before the next cycle
+    set_market(api, "d", 0.90, 0.93)  # the 0.91 ask is gone before the next cycle
     engine.tick()
     assert ledger.store.paper_checks() == (1, 1)
 
@@ -269,13 +245,13 @@ def test_a_bad_smart_score_reply_cannot_stop_the_midnight_roll(world):
 
 def test_a_failing_book_read_skips_only_that_order(world):
     engine, api, ledger, now, _ = world
-    engine.tick()  # opens the Texas position
+    engine.tick()  # buys the Texas favourite
     now[0] += 10
-    set_market(api, "d", 0.62, 0.63)  # its exit is due
+    set_market(api, "d", 0.955, 0.96)  # its exit is due
     set_market(api, "od", 0.54, 0.56)
     set_market(api, "or", 0.50, 0.52)  # Ohio bids sum to 1.04: a basket candidate...
     del api.b["or"]  # ...whose book read fails
-    assert [f.reason for f in engine.tick()] == ["conv-exit"]
+    assert [f.reason for f in engine.tick()] == ["fav-exit"]
 
 
 def test_one_reference_outage_keeps_the_other_sources_quotes(world):
@@ -334,7 +310,6 @@ def test_a_market_list_where_everything_settled_is_accepted(world):
 def test_a_list_missing_a_held_market_is_accepted_after_an_hour(world):
     engine, api, ledger, now, _ = world
     engine.tick()  # buys D YES in Texas
-    set_market(api, "d", 0.60, 0.61)  # above its price stop: the position stays open throughout
     api.market_list = [MarketInfo("m3", "Will the Democratic Party win the Ohio Senate?", "open", ("od",), None),
                        MarketInfo("m4", "Will the Republican Party win the Ohio Senate?", "open", ("or",), None),
                        MarketInfo("m5", "Will the Democratic Party win the Iowa Senate?", "open", ("id",), None),
@@ -423,47 +398,6 @@ def test_a_market_list_with_no_open_races_alerts_every_six_hours(world):
     assert sum("no open races" in m for m in sent) == 2
 
 
-def fresh_refs(refs, now):
-    """The same reference quotes, fetched now: a test that jumps hours ahead would otherwise find them stale."""
-    refs.q = {k: replace(q, fetched_at=now[0]) for k, q in refs.q.items()}
-
-
-def test_an_entry_already_through_its_own_price_stop_is_not_taken(world):
-    engine, api, ledger, now, _ = world
-    # The reviewer's probe: fair 0.625 and a static book 0.555 / 0.56 (last 0.56). A position bought at 0.56 would
-    # have its price stop at 0.575, above the bid: entry and stop alternated every cycle.
-    api.q["d"] = Quote("d", "m", 0.555, 0.56, 0.56)
-    api.b["d"] = Book("d", (Level(0.555, 1000),), (Level(0.56, 1000),))
-    reasons = []
-    for _ in range(8):
-        reasons += [f.reason for f in engine.tick() if f.race == "S-TX"]
-        now[0] += CFG.sig_poll_s
-    assert reasons.count("conv-entry") <= 1 and "conv-stop" not in reasons
-    assert reasons == []  # the exit price is already within a tick of the stop: never entered
-
-
-def test_a_price_stop_blocks_new_entries_in_that_race_for_the_cooldown(world):
-    engine, api, ledger, now, refs = world
-    cooldown = 12 * 3600  # CONV_STOP_COOLDOWN_H
-    assert [f.reason for f in engine.tick()] == ["conv-entry"]  # D YES at 0.585, fair 0.625: price stop at 0.575
-    now[0] += 15
-    api.q["d"] = Quote("d", "m", 0.55, 0.555, 0.55)
-    api.b["d"] = Book("d", (Level(0.55, 1000),), (Level(0.555, 1000),))
-    assert [f.reason for f in engine.tick()] == ["conv-stop"]
-    stopped_at = now[0]
-    set_market(api, "d", 0.58, 0.585)  # the same 4-point gap is back at once
-    for later in (15, 6 * 3600, cooldown):
-        now[0] = stopped_at + later
-        fresh_refs(refs, now)
-        assert engine.tick() == []
-    restarted = Engine(CFG, api, CATALOG, MAPPING, refs, FakeRefs({}), ledger.store, ledger,
-                       PaperExecutor(ledger, engine.clock), Telegram("", ""), Control(), clock=engine.clock)
-    assert restarted.tick() == []  # the cooldown is read from the stored fills: a restart does not reset it
-    now[0] = stopped_at + cooldown + 15
-    fresh_refs(refs, now)
-    assert [f.reason for f in restarted.tick()] == ["conv-entry"]
-
-
 def test_each_cycle_saves_the_status_the_dashboard_reads(world):
     engine, api, ledger, now, refs = world
     engine.tick()
@@ -481,26 +415,20 @@ def test_a_status_that_cannot_be_saved_does_not_stop_the_cycle(world, monkeypatc
 
     monkeypatch.setattr(ledger.store, "set_kv", failing)
     fills = engine.tick()
-    assert [f.reason for f in fills] == ["conv-entry"] and engine.last_tick == now[0]
+    assert [f.reason for f in fills] == ["fav-entry"] and engine.last_tick == now[0]
     assert ledger.store.get_kv("status:paper") is None
 
 
 def test_a_strategy_left_out_opens_nothing_but_still_exits_what_it_holds(world):
     engine, api, ledger, now, _ = world
-    engine.tick()  # this file's CFG lists conv: the cheap Texas side is bought
-    assert ledger.of("conv")
-    engine.cfg = replace(engine.cfg, strategies="arb,fav")  # the new default: no fair-value short holds
+    engine.tick()  # the Texas favourite is bought
+    assert ledger.of("fav")
+    engine.cfg = replace(engine.cfg, strategies="arb")  # favourites switched off
     now[0] += 10
     set_market(api, "od", 0.53, 0.55)
     set_market(api, "or", 0.50, 0.52)  # an Ohio basket is still bought
-    set_market(api, "d", 0.62, 0.63)  # and the Texas position still takes its profit
-    assert sorted(f.reason for f in engine.tick()) == ["arb-entry", "arb-entry", "conv-exit"]
-
-
-def test_fair_value_entries_are_off_by_default(world):
-    engine, api, ledger, *_ = world
-    engine.cfg = replace(engine.cfg, strategies=load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t"}).strategies)
-    assert engine.tick() == [] and ledger.holdings == {}
+    set_market(api, "d", 0.955, 0.96)  # and the Texas favourite is still sold at its fair value
+    assert sorted(f.reason for f in engine.tick()) == ["arb-entry", "arb-entry", "fav-exit"]
 
 
 def test_a_race_at_its_cap_does_not_spend_the_book_reads(world):
@@ -528,36 +456,14 @@ def test_a_candidate_with_just_enough_room_is_still_read(world):
     assert [(f.reason, f.qty) for f in fills] == [("arb-entry", 25)] * 2 and api.book_reads == 2
 
 
-def test_no_book_is_read_for_a_fair_value_entry_with_no_room(world):
+def test_no_book_is_read_for_a_favourite_with_no_room(world):
     engine, api, ledger, *_ = world
-    ledger.apply(Fill(0, "paper", "conv", "S-ZZ", "zz", "yes", "buy", 80_000, 0.5, "conv-entry"))  # the whole cap
+    ledger.apply(Fill(0, "paper", "fav", "S-ZZ", "zz", "yes", "buy", 80_000, 0.5, "fav-entry"))  # the whole cap
     assert engine.tick() == [] and api.book_reads == 0
 
 
-FAV_CFG = replace(CFG, strategies="arb,fav")
-
-
-@pytest.fixture
-def fav_world():
-    """Texas with a favourite: Kalshi prices the Democrat at 0.955 (one source: Polymarket is silent, so the bar is
-    0.015 + an uncertainty of 0.015), and the tournament sells D YES at 0.91."""
-    now = [1_000_000.0]
-    clock = lambda: now[0]
-    refs_k = FakeRefs({"KD": RefQuote("kalshi", "KD", 0.95, 0.96, 1e6, now[0]),
-                       "KR": RefQuote("kalshi", "KR", 0.04, 0.05, 1e6, now[0])})
-    api = FakeApi()
-    set_market(api, "d", 0.90, 0.91)
-    set_market(api, "r", 0.05, 0.06)
-    set_market(api, "od", 0.50, 0.52)
-    set_market(api, "or", 0.47, 0.49)
-    ledger = Ledger(Store(":memory:"), "paper", 100_000.0)
-    engine = Engine(FAV_CFG, api, CATALOG, MAPPING, refs_k, FakeRefs({}), ledger.store, ledger,
-                    PaperExecutor(ledger, clock), Telegram("", ""), Control(), clock=clock)
-    return engine, api, ledger, now, refs_k
-
-
-def test_a_favourite_is_bought_and_held_while_the_tournament_falls(fav_world):
-    engine, api, ledger, now, _ = fav_world
+def test_a_favourite_is_bought_and_held_while_the_tournament_falls(world):
+    engine, api, ledger, now, _ = world
     fills = engine.tick()
     # one source: half of the 800 stake at a limit of 0.925 is 432 shares
     assert [(f.race, f.reason, f.side, f.qty, f.price) for f in fills] == [("S-TX", "fav-entry", "yes", 432, 0.91)]
@@ -567,8 +473,8 @@ def test_a_favourite_is_bought_and_held_while_the_tournament_falls(fav_world):
     assert engine.tick() == [] and ledger.of("fav")[0].qty == 432
 
 
-def test_a_favourite_is_sold_once_the_tournament_pays_its_fair_value(fav_world):
-    engine, api, ledger, now, _ = fav_world
+def test_a_favourite_is_sold_once_the_tournament_pays_its_fair_value(world):
+    engine, api, ledger, now, _ = world
     engine.tick()
     now[0] += 10
     set_market(api, "d", 0.955, 0.96)
@@ -576,8 +482,8 @@ def test_a_favourite_is_sold_once_the_tournament_pays_its_fair_value(fav_world):
     assert ledger.holdings == {} and ledger.cash == pytest.approx(100_000 + 432 * (0.955 - 0.91))
 
 
-def test_a_favourite_is_sold_when_the_reference_drops_under_0_85(fav_world):
-    engine, api, ledger, now, refs = fav_world
+def test_a_favourite_is_sold_when_the_reference_drops_under_0_85(world):
+    engine, api, ledger, now, refs = world
     engine.tick()
     now[0] += 20  # the next Kalshi read is due (every 15 s)
     refs.q = {"KD": RefQuote("kalshi", "KD", 0.83, 0.84, 1e6, now[0]),
@@ -585,8 +491,8 @@ def test_a_favourite_is_sold_when_the_reference_drops_under_0_85(fav_world):
     assert [(f.reason, f.qty) for f in engine.tick()] == [("fav-stop", 432)]
 
 
-def test_a_no_favourite_is_bought_and_sold_on_the_no_side(fav_world):
-    engine, api, ledger, now, refs = fav_world
+def test_a_no_favourite_is_bought_and_sold_on_the_no_side(world):
+    engine, api, ledger, now, refs = world
     refs.q = {"KD": RefQuote("kalshi", "KD", 0.04, 0.05, 1e6, now[0]),
               "KR": RefQuote("kalshi", "KR", 0.95, 0.96, 1e6, now[0])}
     set_market(api, "d", 0.09, 0.10)  # NO on the Democrat costs 1 - 0.09 = 0.91 against a fair 0.955
@@ -599,14 +505,14 @@ def test_a_no_favourite_is_bought_and_sold_on_the_no_side(fav_world):
     assert [(f.reason, f.side) for f in engine.tick()] == [("fav-exit", "no")]
 
 
-def test_favourites_left_out_buy_nothing(fav_world):
-    engine, *_ = fav_world
+def test_favourites_left_out_buy_nothing(world):
+    engine, *_ = world
     engine.cfg = replace(engine.cfg, strategies="arb")
     assert engine.tick() == []
 
 
-def test_a_basket_race_left_unread_is_not_given_to_a_favourite(fav_world):
-    engine, api, ledger, now, _ = fav_world
+def test_a_basket_race_left_unread_is_not_given_to_a_favourite(world):
+    engine, api, ledger, now, _ = world
     engine.cfg = replace(engine.cfg, max_books_per_tick=3)
     set_market(api, "od", 0.53, 0.55)
     set_market(api, "or", 0.52, 0.54)  # Ohio: the best basket (bids sum 1.05) takes 2 of the 3 reads
@@ -616,8 +522,8 @@ def test_a_basket_race_left_unread_is_not_given_to_a_favourite(fav_world):
     assert sorted((f.race, f.reason) for f in fills) == [("S-OH", "arb-entry")] * 2
 
 
-def test_a_thin_basket_is_not_read_again_while_its_quotes_stand(fav_world):
-    engine, api, ledger, now, _ = fav_world
+def test_a_thin_basket_is_not_read_again_while_its_quotes_stand(world):
+    engine, api, ledger, now, _ = world
     engine.cfg = replace(engine.cfg, max_books_per_tick=3)
     set_market(api, "od", 0.53, 0.55, bid_qty=10)
     set_market(api, "or", 0.52, 0.54, bid_qty=10)  # Ohio screens best (bids sum 1.05) but its books hold 10 shares
@@ -628,8 +534,8 @@ def test_a_thin_basket_is_not_read_again_while_its_quotes_stand(fav_world):
     assert sorted((f.race, f.reason) for f in fills) == [("S-TX", "arb-entry")] * 2 and api.book_reads == 4
 
 
-def test_a_thin_favourite_is_not_read_again_while_its_quote_stands(fav_world):
-    engine, api, ledger, now, _ = fav_world
+def test_a_thin_favourite_is_not_read_again_while_its_quote_stands(world):
+    engine, api, ledger, now, _ = world
     set_market(api, "d", 0.90, 0.91, ask_qty=10)  # half of 10 shares is under the 25-share minimum
     assert engine.tick() == [] and api.book_reads == 1
     now[0] += 10
@@ -640,8 +546,8 @@ def test_a_thin_favourite_is_not_read_again_while_its_quote_stands(fav_world):
     assert [f.reason for f in engine.tick()] == ["fav-entry"] and api.book_reads == 2
 
 
-def test_expected_at_settlement_follows_the_reference(fav_world):
-    engine, api, ledger, now, refs = fav_world
+def test_expected_at_settlement_follows_the_reference(world):
+    engine, api, ledger, now, refs = world
     engine.tick()  # 432 D YES at 0.91, fair 0.955
     now[0] += 20
     refs.q = {"KD": RefQuote("kalshi", "KD", 0.79, 0.81, 1e6, now[0]),
@@ -652,8 +558,8 @@ def test_expected_at_settlement_follows_the_reference(fav_world):
     assert "expected at settlement -48 (at the latest fair values)" in line  # 432 x (0.80 - 0.91)
 
 
-def test_a_favourite_far_too_cheap_to_be_true_is_not_bought(fav_world):
-    engine, api, ledger, now, _ = fav_world
+def test_a_favourite_far_too_cheap_to_be_true_is_not_bought(world):
+    engine, api, ledger, now, _ = world
     sent = []
     engine.telegram.send = sent.append
     set_market(api, "d", 0.59, 0.60)  # 35 points under fair: a mapping mistake, far more likely than a bargain
@@ -661,8 +567,8 @@ def test_a_favourite_far_too_cheap_to_be_true_is_not_bought(fav_world):
     assert any("S-TX" in m and "mapping" in m for m in sent)
 
 
-def test_status_shows_equity_at_sell_prices_and_at_settlement(fav_world):
-    engine, api, ledger, now, _ = fav_world
+def test_status_shows_equity_at_sell_prices_and_at_settlement(world):
+    engine, api, ledger, now, _ = world
     engine.tick()  # buys 432 D YES at 0.91, fair 0.955, bid 0.90
     text = engine.status_text()
     assert "equity 99,996 at sell prices" in text
@@ -678,3 +584,17 @@ def test_a_basket_is_sold_early_when_favourites_still_held_leave_baskets_short_o
     set_market(api, "d", 0.49, 0.50)
     set_market(api, "r", 0.505, 0.51)  # not a buy (bids 0.995); selling pays 0.99 a set: over cost + half the profit
     assert "arb-exit" in {f.reason for f in engine.tick()}
+
+
+def test_a_position_left_by_the_retired_fair_value_strategy_is_held_to_settlement(world):
+    engine, api, ledger, now, _ = world
+    ledger.apply(Fill(now[0], "paper", "conv", "S-OH", "od", "yes", "buy", 100, 0.50, "conv-entry"))
+    set_market(api, "od", 0.99, 0.995)  # far above its cost: the old strategy would have sold here
+    assert [f for f in engine.tick() if f.race == "S-OH"] == [] and ledger.of("conv")[0].qty == 100
+    api.market_list = [MarketInfo("m1", "Will the Democratic Party win the Texas Senate?", "open", ("d",), None),
+                       MarketInfo("m2", "Will the Republican Party win the Texas Senate?", "open", ("r",), None),
+                       MarketInfo("m3", "Will the Democratic Party win the Ohio Senate?", "settled", ("od",), "YES"),
+                       MarketInfo("m4", "Will the Republican Party win the Ohio Senate?", "settled", ("or",), "NO")]
+    now[0] += CFG.catalog_refresh_s + 1
+    engine.tick()
+    assert ledger.of("conv") == [] and ledger.store.fills("paper")[-1].reason == "settled-yes"

@@ -181,18 +181,6 @@ def test_a_no_op_buy_books_nothing(live):
     assert ex.execute([entry()], {}) == [] and ledger.holdings == {} and ex.busy_races() == set()
 
 
-def test_a_half_exit_that_fills_in_pieces_still_counts_as_the_half(live):
-    ex, api, ledger, now = live
-    ledger.apply(Fill(1.0, "live", "conv", "S-TX", "d", "yes", "buy", 100, 0.58, "conv-entry"))
-    api.policy = lambda leg, n: OrderResult("o1", leg.exchange_id, True, 30, 18.3, leg.action, leg.side, 20)
-    ex.execute([Intent("conv", "S-TX", "d", "yes", "sell", 50, 0.61, "conv-half")], {})
-    assert ledger.of("conv")[0].half_taken is False
-    api.fills["o1"] = OrderFills("o1", 50, 0.61)
-    ex.collect(now[0] + 100)
-    h = ledger.of("conv")[0]
-    assert h.qty == 50 and h.half_taken is True
-
-
 def test_start_cancels_everything_and_collects_what_the_last_run_left_open(tmp_path):
     store = Store(tmp_path / "db.sqlite")
     ledger = Ledger(store, "live", 99_500.0)

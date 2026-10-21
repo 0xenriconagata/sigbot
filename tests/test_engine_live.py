@@ -19,7 +19,7 @@ from sigbot.sig.models import Book, HeldPosition, Level, MarketInfo, OrderFills,
 from sigbot.store import Store
 
 CFG = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "STAGE": "live10", "KILL_FILE": "no.KILL",
-                     "STRATEGIES": "arb,conv", "ARB_CAP_FRAC": "0.30", "NET_CAP_FRAC": "0.25"})
+                     "ARB_CAP_FRAC": "0.30", "NET_CAP_FRAC": "0.25"})
 MARKETS = [
     MarketInfo("m1", "Will the Democratic Party win the Texas Senate?", "open", ("d",), None),
     MarketInfo("m2", "Will the Republican Party win the Texas Senate?", "open", ("r",), None),
@@ -110,12 +110,12 @@ def world():
     now = [1_000_000.0]
     clock = lambda: now[0]
     x = Exchange()
-    set_market(x, "d", 0.58, 0.585)  # fair 0.625: a fair-value buy
-    set_market(x, "r", 0.42, 0.44)
+    set_market(x, "d", 0.90, 0.91)  # fair 0.955 (one source): a favourite, 108 shares up to 0.925 in live10
+    set_market(x, "r", 0.05, 0.06)
     set_market(x, "od", 0.50, 0.52)
     set_market(x, "or", 0.47, 0.49)
-    refs = Refs({"KD": RefQuote("kalshi", "KD", 0.62, 0.63, 1e6, now[0]),
-                 "KR": RefQuote("kalshi", "KR", 0.37, 0.38, 1e6, now[0])})
+    refs = Refs({"KD": RefQuote("kalshi", "KD", 0.95, 0.96, 1e6, now[0]),
+                 "KR": RefQuote("kalshi", "KR", 0.04, 0.05, 1e6, now[0])})
     store = Store(":memory:")
     ledger = Ledger(store, "live", x.cash)
     ex = LiveExecutor(x, ledger, CFG, clock=clock)
@@ -145,15 +145,15 @@ def test_a_resting_order_keeps_its_race_out_of_later_cycles_until_its_fills_are_
     engine, x, ledger, now, sent = world
     x.policy = lambda leg: (100, True)
     fills = engine.tick()
-    assert [(f.reason, f.qty) for f in fills] == [("conv-entry", 100)]
-    set_market(x, "d", 0.63, 0.635)  # take-profit territory, but the entry is still resting
+    assert [(f.reason, f.qty) for f in fills] == [("fav-entry", 100)]
+    set_market(x, "d", 0.955, 0.96)  # the tournament bids the fair value, but the entry is still resting
     now[0] += 10
     assert engine.tick() == [] and len(x.sent) == 1
-    x.fills["o1"] = OrderFills("o1", 180, 0.585)
+    x.fills["o1"] = OrderFills("o1", 108, 0.925)
     x.policy = lambda leg: (leg.qty, False)
     now[0] += CFG.live_order_expiry_s + COLLECT_GRACE_S
     fills = engine.tick()
-    assert [(f.reason, f.qty) for f in fills] == [("conv-entry", 80), ("conv-exit", 180)]
+    assert [(f.reason, f.qty) for f in fills] == [("fav-entry", 8), ("fav-exit", 108)]
     assert "LIVE fills" in sent[-1]
 
 
@@ -177,14 +177,14 @@ def test_races_where_the_owner_holds_a_position_get_no_new_entries(world):
     x.pos = {"r": 40}  # the owner holds Texas R YES
     engine._start_live()
     assert engine.tick() == [] and x.sent == []  # the Texas D buy is not taken
-    assert engine.equity("mid") == pytest.approx(x.cash + 40 * 0.43)  # the owner's shares count, at the mid
+    assert engine.equity("mid") == pytest.approx(x.cash + 40 * 0.055)  # the owner's shares count, at the mid
 
 
 def test_an_uneven_basket_is_completed_or_after_the_deadline_unwound(world):
     engine, x, ledger, now, sent = world
     set_market(x, "od", 0.53, 0.55)
     set_market(x, "or", 0.50, 0.52)  # YES bids sum 1.03: buy NO on both
-    x.policy = lambda leg: (leg.qty if leg.exchange_id == "od" else leg.qty - 200, False)
+    x.policy = lambda leg: (leg.qty - 200 if leg.exchange_id == "or" else leg.qty, False)  # "or" comes up short
     engine.tick()
     sets = {h.exchange_id: h.qty for h in ledger.of("arb")}
     assert sets["od"] - sets["or"] == 200
@@ -247,26 +247,6 @@ def test_a_crash_is_recorded_as_an_event(world):
     assert [e[2] for e in engine.store.events_since(0, "error")] == ["crash"]
 
 
-def test_a_price_stop_with_an_old_last_trade_fires_once_the_bid_stays_down():
-    now = [1_000_000.0]
-    x = Exchange()
-    set_market(x, "d", 0.58, 0.585, last=0.60)
-    set_market(x, "r", 0.42, 0.44)
-    ledger = Ledger(Store(":memory:"), "paper", 100_000.0)
-    refs = Refs({"KD": RefQuote("kalshi", "KD", 0.62, 0.63, 1e6, now[0]),
-                 "KR": RefQuote("kalshi", "KR", 0.37, 0.38, 1e6, now[0])})
-    engine = Engine(CFG, x, CATALOG, MAPPING, refs, Refs({}), ledger.store, ledger,
-                    PaperExecutor(ledger, lambda: now[0]), Telegram("", ""), Control(), clock=lambda: now[0])
-    engine.tick()  # buys D YES, price stop at ~0.575
-    refs.q = {}  # no fair value from now on: only the price stop can act
-    set_market(x, "d", 0.55, 0.56, last=0.60)  # the bid fell; the last trade is old and still above the stop
-    for step in (200, 60):
-        now[0] += step
-        assert engine.tick() == []
-    now[0] += CFG.conv_stop_confirm_s
-    assert [f.reason for f in engine.tick()] == ["conv-stop"]
-
-
 def test_a_held_market_that_settled_out_of_sight_is_paid_out_not_taken_for_a_mismatch(world):
     engine, x, ledger, now, sent = world
     engine.tick()  # buys Texas D YES
@@ -275,7 +255,7 @@ def test_a_held_market_that_settled_out_of_sight_is_paid_out_not_taken_for_a_mis
     for _ in range(2):
         now[0] += CFG.reconcile_s
         engine.tick()
-    assert ledger.of("conv") == [] and not engine.control.paused
+    assert ledger.of("fav") == [] and not engine.control.paused
     assert any(m.startswith("Settled YES") for m in sent) and engine.store.events_since(0, "error") == []
 
 
@@ -310,7 +290,7 @@ def test_no_entries_until_the_positions_have_been_read(world):
 
 def test_entries_pause_while_the_positions_cannot_be_read(world):
     engine, x, ledger, now, sent = world
-    set_market(x, "d", 0.55, 0.62)  # no edge yet (no fair-value buy, no basket)
+    set_market(x, "d", 0.94, 0.95)  # no edge yet (no favourite under its bar, no basket)
     engine.tick()
     real = x.positions
 
@@ -320,14 +300,14 @@ def test_entries_pause_while_the_positions_cannot_be_read(world):
     for _ in range(6):
         now[0] += CFG.reconcile_s
         engine.tick()
-    set_market(x, "d", 0.58, 0.585)  # a fair-value buy, but the books have gone unchecked for 6 minutes
+    set_market(x, "d", 0.90, 0.91)  # a favourite to buy, but the books have gone unchecked for 6 minutes
     now[0] += CFG.reconcile_s
     engine.kalshi.q = {k: replace(q, fetched_at=now[0]) for k, q in engine.kalshi.q.items()}
     assert engine.tick() == [] and any("new entries paused" in m for m in sent)
     x.positions = real
     now[0] += CFG.reconcile_s
     engine.kalshi.q = {k: replace(q, fetched_at=now[0]) for k, q in engine.kalshi.q.items()}
-    assert [f.reason for f in engine.tick()] == ["conv-entry"]
+    assert [f.reason for f in engine.tick()] == ["fav-entry"]
 
 
 def test_fills_the_report_showed_late_are_found_before_anything_is_called_a_mismatch(world):
@@ -335,17 +315,17 @@ def test_fills_the_report_showed_late_are_found_before_anything_is_called_a_mism
     x.policy = lambda leg: (100, True)
     engine.tick()  # Texas D: 100 at placement, the rest rests
     x.policy = lambda leg: (leg.qty, False)
-    x.pos["d"] += 80  # 80 more filled while it rested
-    x.cash -= 80 * 0.585
-    x.fills["o1"] = OrderFills("o1", 100, 0.585)  # the fills report has not caught up when the order is collected
+    x.pos["d"] += 8  # 8 more filled while it rested
+    x.cash -= 8 * 0.925
+    x.fills["o1"] = OrderFills("o1", 100, 0.925)  # the fills report has not caught up when the order is collected
     now[0] += 30
     engine.tick()
-    x.fills["o1"] = OrderFills("o1", 180, 0.585)  # now it has
+    x.fills["o1"] = OrderFills("o1", 108, 0.925)  # now it has
     for _ in range(3):
         now[0] += 30
         engine.tick()
     assert not engine.control.paused and engine.store.events_since(0, "error") == []
-    assert ledger.of("conv")[0].qty == 180 and any("S-TX conv-entry: buy 80 YES" in m for m in sent)
+    assert ledger.of("fav")[0].qty == 108 and any("S-TX fav-entry: buy 8 YES" in m for m in sent)
 
 
 def test_a_basket_exit_that_fills_unevenly_finishes_selling_instead_of_buying_back(world):

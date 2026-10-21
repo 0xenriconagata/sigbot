@@ -3,10 +3,11 @@
   1. bulk SIG prices (1 read per 100 exchanges); Kalshi + Polymarket every REF_POLL_S (their budget, not ours);
      the market list every CATALOG_REFRESH_S (new markets appear, settled ones pay out)
   2. fair values for every mapped race
-  3. intents: exits first (they may always read a book), then basket entries, then favourites, then fair-value
-     entries (best first). Only the strategies STRATEGIES lists open positions; exits and repairs run for every
-     strategy that holds something. Entries read books only for candidates that pass a top-of-book screen and
-     still have room under the risk limits, at most MAX_BOOKS_PER_TICK a cycle
+  3. intents: exits first (they may always read a book), then basket entries, then favourites (best first). Only
+     the strategies STRATEGIES lists open positions; exits and repairs run for every strategy that holds something.
+     Positions left by the retired fair-value short holds ("conv", removed 2026-10-21) are held to settlement.
+     Entries read books only for candidates that pass a top-of-book screen and still have room under the risk
+     limits, at most MAX_BOOKS_PER_TICK a cycle
   4. risk limits → executor (paper or live) → ledger → Telegram
 
 The daily loss stop compares mid-marked equity with the baseline taken at 00:00 UTC, which is
@@ -44,7 +45,7 @@ from .risk import RiskManager, RiskState
 from .sig.client import SigError
 from .sig.models import Book, Quote
 from .store import Store
-from .strategies import arb, convergence as conv, favourites as fav
+from .strategies import arb, favourites as fav
 
 log = logging.getLogger(__name__)
 EQUITY_EVERY = 300.0
@@ -96,7 +97,6 @@ class Engine:
         self._uneven_since: Dict[str, float] = {}  # basket race → when its legs were first seen uneven
         self._unhedged_reported: Set[str] = set()
         self._exiting: Set[str] = set()  # basket races whose exit filled (partly): the rest is sold, not bought back
-        self._stop_watch: Dict[tuple, float] = {}  # conv holding → since when its exit price is under the stop
         self._blocked: Set[str] = set()  # races where the owner holds a position: no new entries
         self._unsizable: Dict[str, tuple] = {}  # race -> (the quotes it was read at, until when it is skipped)
         self._fav_fair_saved: Optional[Dict[str, float]] = None  # what _save_fav_fair last wrote
@@ -183,7 +183,7 @@ class Engine:
         if now >= self._next_fair_log:
             self.store.record_fair(now, out.values())
             self._next_fair_log = now + FAIR_LOG_EVERY
-        if out or not (self.catalog.races or self.ledger.of("conv")):  # nothing to value: no outage
+        if out or not (self.catalog.races or self.ledger.of("fav")):  # nothing to value: no outage
             self._last_fair_at = now
         elif self._last_fair_at is None:
             self._last_fair_at = now  # the outage clock starts at the first cycle without one, start-up included
@@ -225,13 +225,6 @@ class Engine:
 
     # ---- intents ----
 
-    def _below_stop_since(self, h: Holding, q: Optional[Quote], now: float) -> Optional[float]:
-        x = q.exit_price(h.side) if q else None
-        if x is None or x >= conv.price_stop_level(h, self.cfg):
-            self._stop_watch.pop(h.key, None)
-            return None
-        return self._stop_watch.setdefault(h.key, now)
-
     def _side_fair(self, h: Holding) -> Optional[float]:
         """The fair value now of the side `h` holds (None without a fresh one)."""
         fv = self.fair.get(h.race)
@@ -242,18 +235,6 @@ class Engine:
     def _exits(self, now: float, claimed: set) -> List[Intent]:
         """`claimed` comes in holding the races with an order still resting: nothing more is sent there."""
         out: List[Intent] = []
-        convs = self.ledger.of("conv")
-        for key in [k for k in self._stop_watch if k not in {h.key for h in convs}]:
-            del self._stop_watch[key]
-        for h in convs:
-            if h.race in claimed:
-                continue
-            fv = self.fair.get(h.race)
-            unc = fv.uncertainty if fv else 0.0
-            q = self.quotes.get(h.exchange_id)
-            i = conv.exit_intent(h, self._side_fair(h), unc, q, self.cfg, now, self._below_stop_since(h, q, now))
-            if i and self._book(h.exchange_id, force=True):
-                out.append(i)
         for h in self.ledger.of("fav"):  # held to settlement unless the gap is paid now or the reference drops
             if h.race in claimed:
                 continue
@@ -417,30 +398,6 @@ class Engine:
             self.store.set_kv(f"{self.ledger.mode}:fav_fair", json.dumps(fresh))
             self._fav_fair_saved = fresh
 
-    def _conv_entries(self, claimed: set, now: float) -> List[Intent]:
-        if "conv" not in self.cfg.enabled:
-            return []
-        cooldown = self.cfg.conv_stop_cooldown_h * 3600
-        stopped = self.store.stopped_races(self.ledger.mode, now - cooldown) if cooldown > 0 else set()
-        best = []
-        for race_key, fv in self.fair.items():
-            if (race_key in claimed or race_key in stopped or race_key in self._blocked
-                    or self.ledger.owner(race_key) is not None):
-                continue
-            opps = conv.opportunities(self.catalog.races[race_key], fv, self.quotes, self.cfg)
-            if opps and self._room_for("conv", race_key, self.cfg.min_order_qty * opps[0].price,
-                                       opps[0].exchange_id, opps[0].side):
-                best.append(opps[0])
-        out: List[Intent] = []
-        for opp in sorted(best, key=lambda o: -o.ret):
-            book = self._book(opp.exchange_id)
-            if book is None:  # over the budget or a failed read: try the next candidate
-                continue
-            i = conv.entry_intent(opp, book, self.cfg)
-            if i:
-                out.append(i)
-        return out
-
     # ---- the cycle ----
 
     def _owner_exchanges(self) -> Set[str]:
@@ -543,7 +500,7 @@ class Engine:
         self.books, self._book_budget = {}, self.cfg.max_books_per_tick
         claimed: set = set(getattr(self.executor, "busy_races", set)())
         intents = (self._exits(now, claimed) + self._repairs(now, claimed) + self._arb_entries(claimed, now)
-                   + self._fav_entries(claimed, now) + self._conv_entries(claimed, now))
+                   + self._fav_entries(claimed, now))
         risk_equity = self.equity("mid")
         self._roll_day(now, risk_equity)
         state = RiskState(self.ledger.cash, risk_equity, self.day_start_equity or risk_equity,

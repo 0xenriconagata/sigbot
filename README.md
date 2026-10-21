@@ -22,10 +22,10 @@ positions (default `arb,fav`); whatever any of them holds is always managed.
   in AK, AZ, CA, GA, LA, ME, NV, OR or WA (`FAV_SKIP_STATES`: slow counts and runoffs could leave a race unresolved
   when the tournament ends). Expect favourites to look slightly negative at the bid until they settle: `sigbot
   report` also shows what they should pay at their latest fair values.
-- **Fair value (short holds), off by default:** buy when the tournament's price is more than ~2–4 points cheaper than
-  fair; take half at half-way, the rest near fair; stop out if the price or the fair value moves against the
-  position. In practice (Oct 12–15) its gaps did not close and all 16 stops lost; `STRATEGIES=arb,fav,conv` turns it
-  back on.
+- **Fair value (short holds): removed 2026-10-21.** It bought when the tournament was a few points under real money
+  and waited for the gap to close. In practice the gaps did not close (a steady favourite–longshot bias), and it lost
+  −1,044 on 45 round trips. Its code and its gap-study tools (`sigbot analyze`, `sigbot history`) are gone; what it
+  still held is held to settlement, and its past results still show in `sigbot report` and the dashboard.
 
 The net-direction limit (`NET_CAP_FRAC`, Democrat-direction minus Republican-direction cost) is 10% of the cap, so
 the favourites stay roughly balanced between the parties.
@@ -47,18 +47,15 @@ cp .env.example .env              # once only (it would overwrite your .env); fi
 .venv/Scripts/sigbot verify-map   # cross-check Senate fair values against DeFi Rate
 .venv/Scripts/sigbot run          # practice loop (Ctrl+C to stop)
 .venv/Scripts/sigbot report       # practice results, incl. the share of fills that were "contested"; live results
-.venv/Scripts/sigbot analyze      # how often/fast tournament prices closed gaps to real money
 .venv/Scripts/sigbot gate         # is the next stage open? the evidence, check by check
-.venv/Scripts/sigbot history      # the gap study on hourly history since Oct 1 (about 10 minutes)
 .venv/Scripts/sigbot feed         # the realtime feed recorder (Ctrl+C to stop; on a server it is its own service)
 .venv/Scripts/sigbot feed-report  # what the feed has recorded, and whether it is ready for election night
 .venv/Scripts/sigbot dash         # the dashboard on http://localhost:8080 (Ctrl+C to stop)
 .venv/Scripts/python -m pytest    # tests
 ```
 
-`check`, `map`, `gate`, `report` and `analyze` share the account's API budget (100 reads a minute across all keys)
-with a running bot: a 429 costs the bot a full minute, so run them sparingly while it is live (`history` paces
-itself to leave the bot its share).
+`check` and `map` share the account's API budget (100 reads a minute across all keys) with a running bot: a 429
+costs the bot a full minute, so run them sparingly while it is live (`gate` and `report` make no API call).
 
 The API returns 403 until the account has a confirmed email, has accepted the current Terms, and has a
 complete Predictions Cup registration (state/territory). `sigbot check` tells you which one is missing.
@@ -117,7 +114,6 @@ the service cannot write):
 systemctl status sigbot --no-pager         # running?
 journalctl -u sigbot -n 100 --no-pager     # recent log (also in /opt/sigbot/data/sigbot.log)
 cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot report
-cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot analyze
 cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot gate
 systemctl status sigbot-feed --no-pager    # the feed recorder running?
 cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot feed-report
@@ -135,10 +131,8 @@ Live trading sends real orders with your tournament balance, from the server onl
 1. After 2 days of practice on the server, look at the evidence:
    ```bash
    cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot gate
-   cd /opt/sigbot && sudo -u sigbot .venv/bin/sigbot history
    ```
-   `gate` must say `Gate for live10: OPEN`. `history` shows whether the tournament's prices have been moving
-   towards real money since Oct 1, which is what the fair-value trades need.
+   `gate` must say `Gate for live10: OPEN`.
 2. On the tournament site create a new API key with the **read and trade** scopes (My Profile -> API Keys). In
    `/opt/sigbot/.env` replace `SIG_API_KEY` with it and set `STAGE=live10`, then
    `systemctl restart sigbot sigbot-feed` (both read the key; the dashboard notices the change by itself).

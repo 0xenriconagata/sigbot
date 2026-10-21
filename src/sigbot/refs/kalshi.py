@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 import httpx
 
@@ -76,20 +76,6 @@ class KalshiClient:
                     log.warning("Kalshi market %s skipped: %s: %s", key, type(e).__name__, e)
         if chunks and failed == len(chunks):
             raise last_error  # type: ignore[misc]
-        return out
-
-    def candles(self, ticker: str, start: float, end: float,
-                period: int = 60) -> List[Tuple[float, Optional[float], Optional[float]]]:
-        """(end of period, closing YES bid, closing YES ask) per period of `period` minutes; an empty side (a bid
-        of 0, an ask of 1) is None. The series is the ticker's first part (SENATETX-26-D → SENATETX)."""
-        series = ticker.split("-")[0]
-        d = self._get(f"/series/{series}/markets/{ticker}/candlesticks", start_ts=int(start), end_ts=int(end),
-                      period_interval=period)
-        out = []
-        for c in d.get("candlesticks") or []:
-            bid = _price((c.get("yes_bid") or {}).get("close_dollars"))
-            ask = _price((c.get("yes_ask") or {}).get("close_dollars"))
-            out.append((float(c["end_period_ts"]), bid if bid and bid > 0 else None, ask if ask and ask < 1 else None))
         return out
 
     def series_tickers(self) -> List[str]:

@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
 
 from .client import SigClient, SigError
-from .models import (TICK, Book, Candle, HeldPosition, MarketInfo, OrderFills, OrderResult, Quote, RealtimeToken,
+from .models import (TICK, Book, HeldPosition, MarketInfo, OrderFills, OrderResult, Quote, RealtimeToken,
                      Tournament, _f, check_side)
 
 PRICES_CHUNK = 100  # GET /exchanges/prices takes at most 100 ids
@@ -167,8 +167,3 @@ class SigApi:
     def order_fills(self, order_id: str) -> OrderFills:
         """Lifetime totals of one order (one read: the totals cover every page)."""
         return OrderFills.from_json(self.client.get(f"/orders/{order_id}/fills", limit=1))
-
-    def price_history(self, exchange_id: str, start: float, resolution: str = "1h", limit: int = 1000) -> List[Candle]:
-        d = self.client.get(f"/exchanges/{exchange_id}/price-history", tournamentId=self.tournament_id,
-                            resolution=resolution, limit=limit, **{"from": iso(start)})
-        return [Candle.from_json(c) for c in d.get("candles") or []]

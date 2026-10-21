@@ -94,15 +94,6 @@ def test_an_old_paper_checks_table_gets_the_fill_ts_column(tmp_path):
     assert Store(path).paper_checks() == (2, 2)  # opening it again changes nothing
 
 
-def test_stopped_races_are_the_recent_price_stops_of_one_mode():
-    store = Store(":memory:")
-    for ts, mode, race, reason in [(100, "paper", "S-TX", "conv-stop"), (200, "paper", "S-OH", "conv-exit"),
-                                   (300, "live", "S-IA", "conv-stop"), (50, "paper", "S-PA", "conv-stop"),
-                                   (150, "paper", "S-TX", "conv-stop")]:
-        store.record_fill(Fill(ts, mode, "conv", race, "x", "yes", "sell", 10, 0.5, reason))
-    assert store.stopped_races("paper", 100) == {"S-TX"}
-    assert store.stopped_races("live", 0) == {"S-IA"} and store.stopped_races("paper", 400) == set()
-
 
 def test_mid_marking_for_the_loss_stop():
     led = Ledger(Store(":memory:"), "paper", 1000.0)
@@ -111,15 +102,6 @@ def test_mid_marking_for_the_loss_stop():
     assert led.value(tight) == pytest.approx(48.0) and led.value(tight, "mid") == pytest.approx(50.0)
     wide = {"1": Quote("1", "m", 0.30, 0.90, None)}  # says nothing about value: cost
     assert led.value(wide, "mid") == pytest.approx(50.0) and led.value(wide) == pytest.approx(30.0)
-
-
-def test_half_taken_only_on_a_complete_half():
-    led = Ledger(Store(":memory:"), "paper", 1000.0)
-    led.apply(fill("buy", 1000, 0.50))
-    led.apply(Fill(2, "paper", "conv", "S-TX", "1", "yes", "sell", 5, 0.55, "conv-half"))  # a 5-share "half"
-    assert led.of("conv")[0].half_taken is False
-    led.apply(Fill(3, "paper", "conv", "S-TX", "1", "yes", "sell", 497, 0.55, "conv-half"))  # 995 // 2
-    assert led.of("conv")[0].half_taken is True
 
 
 def test_fair_entry_is_averaged_over_buys():
@@ -160,12 +142,12 @@ def test_a_failed_batch_write_leaves_no_rows_and_no_open_transaction(tmp_path):
     assert store.db.execute("SELECT count(*) FROM sig_quotes").fetchone()[0] == 0
 
 
-def test_restart_keeps_fair_entry_half_taken_and_opened_at(tmp_path):
+def test_restart_keeps_fair_entry_and_opened_at(tmp_path):
     led = Ledger(Store(tmp_path / "r.sqlite"), "paper", 1000.0)
-    led.apply(Fill(7.0, "paper", "conv", "S-TX", "1", "yes", "buy", 100, 0.50, "conv-entry", fair=0.60))
-    led.apply(Fill(8.0, "paper", "conv", "S-TX", "1", "yes", "sell", 50, 0.55, "conv-half"))
-    h = Ledger(Store(tmp_path / "r.sqlite"), "paper", 1000.0).of("conv")[0]
-    assert (h.qty, h.fair_entry, h.half_taken, h.opened_at) == (50, pytest.approx(0.60), True, 7.0)
+    led.apply(Fill(7.0, "paper", "fav", "S-TX", "1", "yes", "buy", 100, 0.50, "fav-entry", fair=0.60))
+    led.apply(Fill(8.0, "paper", "fav", "S-TX", "1", "yes", "sell", 50, 0.55, "fav-exit"))
+    h = Ledger(Store(tmp_path / "r.sqlite"), "paper", 1000.0).of("fav")[0]
+    assert (h.qty, h.fair_entry, h.opened_at) == (50, pytest.approx(0.60), 7.0)
 
 
 def test_bad_fills_and_settles_are_rejected():

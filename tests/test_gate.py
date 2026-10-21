@@ -231,8 +231,8 @@ def test_the_live10_gate_leaves_out_strategies_that_are_switched_off(tmp_path):
     led.apply(Fill(T0 + 200, "paper", "conv", "S-OH", "od", "yes", "buy", 1000, 0.50, "conv-entry"))
     led.apply(Fill(T0 + 300, "paper", "conv", "S-OH", "od", "yes", "sell", 1000, 0.45, "conv-stop"))  # -50
     assert "uncontested simulated P&L +40" in gate.check("live10", store, c, T0 + 3 * DAY).text()
-    on = replace(c, strategies="arb,fav,conv")
-    assert "uncontested simulated P&L -10" in gate.check("live10", store, on, T0 + 3 * DAY).text()
+    arb_only = replace(c, strategies="arb")  # favourites left out too: neither round trip counts
+    assert "uncontested simulated P&L +0" in gate.check("live10", store, arb_only, T0 + 3 * DAY).text()
 
 
 def test_an_open_favourite_counts_at_its_last_bid_and_at_cost_without_one(tmp_path):

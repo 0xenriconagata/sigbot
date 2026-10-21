@@ -223,14 +223,3 @@ class OrderFills:
     @classmethod
     def from_json(cls, d: Dict[str, Any]) -> "OrderFills":
         return cls(str(d["orderId"]), abs(_f(d.get("totalQuantityFilled")) or 0.0), _f(d.get("avgFillPrice")))
-
-
-@dataclass(frozen=True)
-class Candle:
-    """One price-history bucket from the tournament's trades: `close` is None for an hour without trades."""
-    ts: float  # bucket start, epoch seconds
-    close: Optional[float]
-
-    @classmethod
-    def from_json(cls, d: Dict[str, Any]) -> "Candle":
-        return cls(datetime.fromisoformat(str(d["time"]).replace("Z", "+00:00")).timestamp(), _f(d.get("close")))

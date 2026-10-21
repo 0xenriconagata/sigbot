@@ -25,11 +25,11 @@ def cfg(tmp_path, **kw):
 def test_report(tmp_path, capsys):
     c = cfg(tmp_path)
     led = Ledger(Store(c.db_path), "paper", c.paper_start_cash)
-    led.apply(Fill(1, "paper", "conv", "S-TX", "d", "yes", "buy", 1000, 0.58, "conv-entry"))
-    led.apply(Fill(2, "paper", "conv", "S-TX", "d", "yes", "sell", 500, 0.60, "conv-half"))
+    led.apply(Fill(1, "paper", "fav", "S-TX", "d", "yes", "buy", 1000, 0.58, "fav-entry"))
+    led.apply(Fill(2, "paper", "fav", "S-TX", "d", "yes", "sell", 500, 0.60, "fav-exit"))
     assert cli.cmd_report(c) == 0
     out = capsys.readouterr().out
-    assert "conv +10" in out and "conv-entry 1" in out and "(half taken)" in out
+    assert "fav +10" in out and "fav-entry 1" in out and "fav  S-TX" in out
 
 
 @respx.mock
@@ -118,23 +118,23 @@ def fills_and_checks(store, rows):
             store.record_paper_check(f.ts + 15, f.exchange_id, f.side, f.action, f.price, contested, f.ts)
 
 
-def conv_fill(ts, race, ex, action, qty, price):
-    reason = "conv-entry" if action == "buy" else "conv-exit"
-    return Fill(ts, "paper", "conv", race, ex, "yes", action, qty, price, reason)
+def fav_fill(ts, race, ex, action, qty, price):
+    reason = "fav-entry" if action == "buy" else "fav-exit"
+    return Fill(ts, "paper", "fav", race, ex, "yes", action, qty, price, reason)
 
 
 def test_report_splits_round_trips_into_uncontested_and_contested(tmp_path, capsys):
-    c = cfg(tmp_path, strategies="arb,fav,conv")  # the gate's line counts the strategies STRATEGIES lists
+    c = cfg(tmp_path)
     store = Store(c.db_path)
     fills_and_checks(store, [
-        (conv_fill(1, "S-TX", "d", "buy", 1000, 0.58), False),
-        (conv_fill(2, "S-TX", "d", "sell", 1000, 0.60), False),  # +20, clean
-        (conv_fill(3, "S-OH", "o", "buy", 100, 0.50), True),
-        (conv_fill(4, "S-OH", "o", "sell", 100, 0.55), False),  # +5, but bought on a contested fill
-        (conv_fill(5, "S-PA", "p", "buy", 100, 0.40), None),
-        (conv_fill(6, "S-PA", "p", "sell", 100, 0.45), True),  # +5, the sale itself contested
-        (conv_fill(7, "S-OH", "o", "buy", 100, 0.50), False),  # re-opened: the old contested buy no longer counts
-        (conv_fill(8, "S-OH", "o", "sell", 100, 0.52), None),  # +2, clean
+        (fav_fill(1, "S-TX", "d", "buy", 1000, 0.58), False),
+        (fav_fill(2, "S-TX", "d", "sell", 1000, 0.60), False),  # +20, clean
+        (fav_fill(3, "S-OH", "o", "buy", 100, 0.50), True),
+        (fav_fill(4, "S-OH", "o", "sell", 100, 0.55), False),  # +5, but bought on a contested fill
+        (fav_fill(5, "S-PA", "p", "buy", 100, 0.40), None),
+        (fav_fill(6, "S-PA", "p", "sell", 100, 0.45), True),  # +5, the sale itself contested
+        (fav_fill(7, "S-OH", "o", "buy", 100, 0.50), False),  # re-opened: the old contested buy no longer counts
+        (fav_fill(8, "S-OH", "o", "sell", 100, 0.52), None),  # +2, clean
     ])
     store.record_paper_check(30, "zz", "yes", "sell", 0.60, True, 2)  # same fill time, another exchange: no match
     assert cli.cmd_report(c) == 0
@@ -142,7 +142,7 @@ def test_report_splits_round_trips_into_uncontested_and_contested(tmp_path, caps
     assert "Realized round trips: uncontested +22, contested +10" in out
     assert "Contested fills: 3 of 7 (43%)" in out
     assert "a fill is contested when its average price is no longer at the top of the book one cycle later" in out
-    assert out.strip().splitlines()[-1] == GATE_LINE.format("arb, conv, fav", "+22")
+    assert out.strip().splitlines()[-1] == GATE_LINE.format("arb, fav", "+22")
 
 
 def test_report_counts_the_profit_locked_in_held_baskets(tmp_path, capsys):
@@ -162,20 +162,13 @@ def test_report_counts_the_profit_locked_in_held_baskets(tmp_path, capsys):
 
 
 def test_report_says_when_no_fill_was_checked_yet(tmp_path, capsys):
-    c = cfg(tmp_path, strategies="arb,fav,conv")
+    c = cfg(tmp_path)
     store = Store(c.db_path)
-    fills_and_checks(store, [(conv_fill(1, "S-TX", "d", "buy", 100, 0.58), None)])
+    fills_and_checks(store, [(fav_fill(1, "S-TX", "d", "buy", 100, 0.58), None)])
     assert cli.cmd_report(c) == 0
     out = capsys.readouterr().out
     assert "Contested fills: none checked yet" in out and "Locked basket profit: no baskets held" in out
-    assert out.strip().splitlines()[-1] == GATE_LINE.format("arb, conv, fav", "+0")
-
-
-def test_a_bad_mapping_row_is_a_config_error_not_a_crash(tmp_path):
-    c = cfg(tmp_path)
-    c.mapping_path.write_text("race,party,kalshi,poly,status,note\nS-TX,D,KXSENATETX-26-D,,manaul,\n", encoding="utf-8")
-    with pytest.raises(ConfigError, match="manaul"):
-        cli.cmd_analyze(c)  # raises before any network call
+    assert out.strip().splitlines()[-1] == GATE_LINE.format("arb, fav", "+0")
 
 
 def test_run_and_map_reject_a_bad_mapping_before_any_network_call(tmp_path):

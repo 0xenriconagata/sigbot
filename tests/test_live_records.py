@@ -59,16 +59,6 @@ def test_sync_cash_takes_the_exchange_balance_and_reports_the_drift(tmp_path):
     assert led.cash == 99_455.5 and Ledger(Store(tmp_path / "db.sqlite"), "live", 0.0).cash == 99_455.5
 
 
-def test_mark_half_taken_persists(tmp_path):
-    store = Store(tmp_path / "db.sqlite")
-    led = Ledger(store, "live", 1000.0)
-    led.apply(buy(100, 0.40))
-    key = ("conv", "S-TX", "1", "yes")
-    led.mark_half_taken(key)
-    led.mark_half_taken(("conv", "S-TX", "9", "yes"))  # nothing held there: no-op
-    assert Ledger(Store(tmp_path / "db.sqlite"), "live", 0.0).holdings[key].half_taken is True
-
-
 def test_net_per_exchange_is_yes_minus_no():
     led = Ledger(Store(":memory:"), "live", 10_000.0)
     led.apply(buy(100, 0.40, side="yes", ex="1"))

@@ -140,7 +140,7 @@ class Store:
                 else:
                     self.db.execute("INSERT OR REPLACE INTO holdings VALUES (?,?,?,?,?,?,?,?,?,?)",
                                     (mode, h.strategy, h.race, h.exchange_id, h.side, h.qty, h.cost,
-                                     int(h.half_taken), h.opened_at, h.fair_entry))
+                                     0, h.opened_at, h.fair_entry))  # half_taken: retired with conv
                 self.db.execute("INSERT OR REPLACE INTO cash VALUES (?,?)", (mode, cash))
                 self.db.execute("INSERT INTO fills VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                                 (f.ts, f.mode, f.strategy, f.race, f.exchange_id, f.side, f.action, f.qty, f.price,
@@ -166,8 +166,8 @@ class Store:
 
     def save_holding(self, mode: str, h: Holding) -> None:
         self._write("INSERT OR REPLACE INTO holdings VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    [(mode, h.strategy, h.race, h.exchange_id, h.side, h.qty, h.cost, int(h.half_taken),
-                      h.opened_at, h.fair_entry)])
+                    [(mode, h.strategy, h.race, h.exchange_id, h.side, h.qty, h.cost, 0, h.opened_at,
+                      h.fair_entry)])  # half_taken: retired with conv
 
     def delete_holding(self, mode: str, h: Holding) -> None:
         self._write("DELETE FROM holdings WHERE mode=? AND strategy=? AND race=? AND exchange_id=? AND side=?",
@@ -175,9 +175,9 @@ class Store:
 
     def load_holdings(self, mode: str) -> List[Holding]:
         with self._lock:
-            rows = self.db.execute("SELECT strategy, race, exchange_id, side, qty, cost, half_taken, opened_at, "
-                                   "fair_entry FROM holdings WHERE mode=?", (mode,)).fetchall()
-        return [Holding(s, r, e, sd, q, c, bool(ht), oa, fe) for s, r, e, sd, q, c, ht, oa, fe in rows]
+            rows = self.db.execute("SELECT strategy, race, exchange_id, side, qty, cost, opened_at, fair_entry "
+                                   "FROM holdings WHERE mode=?", (mode,)).fetchall()
+        return [Holding(*row) for row in rows]
 
     def get_cash(self, mode: str) -> Optional[float]:
         with self._lock:
@@ -193,13 +193,6 @@ class Store:
                                    "order_id, fair FROM fills WHERE mode=? AND ts>=? ORDER BY ts, rowid",
                                    (mode, since)).fetchall()
         return [Fill(*r) for r in rows]
-
-    def stopped_races(self, mode: str, since: float) -> Set[str]:
-        """Races with a fair-value stop since `since`: read from the fills, so a restart keeps the cooldown."""
-        with self._lock:
-            rows = self.db.execute("SELECT DISTINCT race FROM fills WHERE mode=? AND reason='conv-stop' AND ts>=?",
-                                   (mode, since)).fetchall()
-        return {r[0] for r in rows}
 
     def latest_sig_quote(self, exchange_id: str) -> Optional[Tuple[Optional[float], Optional[float], Optional[float]]]:
         """(bid, ask, last) last recorded for `exchange_id`."""
@@ -221,22 +214,6 @@ class Store:
 
     def set_kv(self, key: str, value: str) -> None:
         self._write("INSERT OR REPLACE INTO kv VALUES (?,?)", [(key, value)])
-
-    def sig_series(self, exchange_id: str) -> List[Tuple[float, Optional[float], Optional[float]]]:
-        with self._lock:
-            return self.db.execute("SELECT ts, bid, ask FROM sig_quotes WHERE exchange_id=? ORDER BY ts",
-                                   (exchange_id,)).fetchall()
-
-    def ref_series(self, key: str) -> List[Tuple[float, Optional[float], Optional[float]]]:
-        with self._lock:
-            return self.db.execute("SELECT ts, bid, ask FROM ref_quotes WHERE key=? ORDER BY ts", (key,)).fetchall()
-
-    def last_ts(self) -> Optional[float]:
-        """The latest recorded quote or equity heartbeat: the bot was running at least until then."""
-        with self._lock:
-            stamps = [self.db.execute(f"SELECT MAX(ts) FROM {table}").fetchone()[0]
-                      for table in ("sig_quotes", "ref_quotes", "equity")]
-        return max((float(t) for t in stamps if t is not None), default=None)
 
     def first_equity(self, mode: str) -> Optional[Tuple[float, float, float]]:
         """(ts, cash, equity) of the first heartbeat in `mode`: when practice (or live trading) began."""

@@ -170,8 +170,6 @@ class LiveExecutor:
             o.state, o.booked_qty, o.booked_notional = "open", r.quantity_traded, r.total_cost
             self._keep(o)
             return fills
-        if i.reason == "conv-half" and r.quantity_traded >= i.qty - 1e-9:
-            self.ledger.mark_half_taken((i.strategy, i.race, i.exchange_id, i.side))
         self._done(o)
         return fills
 
@@ -225,8 +223,6 @@ class LiveExecutor:
             self._problem(f"{o.race}: late fill of order {o.order_id} not booked ({e})")
         else:
             fills.append(f)
-        if o.reason == "conv-half" and of.filled >= o.qty - 1e-9:
-            self.ledger.mark_half_taken((o.strategy, o.race, o.exchange_id, o.side))
         o.booked_qty, o.booked_notional = of.filled, of.filled * of.avg_price
         return fills
 

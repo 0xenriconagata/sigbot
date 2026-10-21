@@ -8,13 +8,12 @@ from typing import Optional
 @dataclass
 class Holding:
     """Shares of one side of one exchange, owned by one strategy."""
-    strategy: str  # "arb" | "fav" | "conv"
+    strategy: str  # "arb" | "fav" (or "conv": retired 2026-10-21, its last positions held to settlement)
     race: str
     exchange_id: str
     side: str  # "yes" | "no"
     qty: float
     cost: float  # total paid for the shares still held
-    half_taken: bool = False
     opened_at: float = 0.0
     fair_entry: Optional[float] = None  # fair value of this side when bought (stops are anchored to it)
 
@@ -54,10 +53,9 @@ class Intent:
     qty: int
     limit: float
     # arb-entry | arb-exit | arb-repair | arb-unwind | fav-entry | fav-exit | fav-stop |
-    # conv-entry | conv-half | conv-exit | conv-stop | conv-time
     reason: str
     group: str = ""  # legs of one basket share a group: filled together or not at all
-    fair: Optional[float] = None  # fair value of the side bought (conv entries)
+    fair: Optional[float] = None  # fair value of the side bought (favourite entries)
 
     @property
     def is_entry(self) -> bool:

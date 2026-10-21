@@ -50,19 +50,13 @@ def test_secrets_not_in_repr():
 
 
 @pytest.mark.parametrize("name,value", [("SIG_POLL_S", "0"), ("SIG_POLL_S", "nan"), ("RACE_CAP_FRAC", "1.5"),
-                                        ("CONV_KELLY", "-0.1"), ("MAX_BOOKS_PER_TICK", "-1"),
-                                        ("ARB_MIN_PROFIT", "-0.005"), ("CONV_MIN_EDGE", "nan"), ("SIG_POLL_S", "inf"),
-                                        ("CASH_FLOOR", "nan"), ("CONV_EXIT_BAND", "-0.01"), ("READ_BUDGET", "500"),
-                                        ("WRITE_BUDGET", "31"), ("CONV_STOP_COOLDOWN_H", "-1"),
-                                        ("CONV_STOP_COOLDOWN_H", "nan")])
+                                        ("FAV_CAP_FRAC", "-0.1"), ("MAX_BOOKS_PER_TICK", "-1"),
+                                        ("ARB_MIN_PROFIT", "-0.005"), ("FAV_MIN_EDGE", "nan"), ("SIG_POLL_S", "inf"),
+                                        ("CASH_FLOOR", "nan"), ("CASH_FLOOR", "-1"), ("READ_BUDGET", "500"),
+                                        ("WRITE_BUDGET", "31")])
 def test_out_of_range_values_rejected(name, value):
     with pytest.raises(ConfigError, match=name):
         load_settings({**BASE, name: value})
-
-
-def test_conv_stop_cooldown_defaults_to_12_hours_and_0_disables_it():
-    assert load_settings(BASE).conv_stop_cooldown_h == 12.0
-    assert load_settings({**BASE, "CONV_STOP_COOLDOWN_H": "0"}).conv_stop_cooldown_h == 0.0
 
 
 def test_feed_settings_and_the_shared_budget():
@@ -103,11 +97,12 @@ def test_strategies_and_new_defaults():
     assert (s.fav_cap_frac, s.fav_min_fair, s.fav_min_edge, s.fav_exit_fair, s.fav_stake_frac, s.fav_depth_frac) \
         == (0.40, 0.90, 0.015, 0.85, 0.02, 0.5)
     assert s.fav_skipped == {"AK", "AZ", "CA", "GA", "LA", "ME", "NV", "OR", "WA"}
-    assert load_settings({**BASE, "STRATEGIES": " ARB, conv ,"}).enabled == {"arb", "conv"}
+    assert load_settings({**BASE, "STRATEGIES": " ARB, fav ,"}).enabled == {"arb", "fav"}
     assert load_settings({**BASE, "FAV_SKIP_STATES": "ca, nv"}).fav_skipped == {"CA", "NV"}
 
 
-@pytest.mark.parametrize("name,value", [("STRATEGIES", "arb,yolo"), ("FAV_SKIP_STATES", "CA,XX"),
+@pytest.mark.parametrize("name,value", [("STRATEGIES", "arb,yolo"), ("STRATEGIES", "arb,conv"),
+                                        ("FAV_SKIP_STATES", "CA,XX"),
                                         ("FAV_EXIT_FAIR", "0.95"), ("FAV_MIN_FAIR", "1.5"),
                                         ("FAV_STAKE_FRAC", "-0.1")])
 def test_bad_strategy_settings_are_refused(name, value):

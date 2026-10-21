@@ -119,20 +119,5 @@ def test_balance_reads_the_tournament():
     assert api().balance() == 99500.5
 
 
-@respx.mock
-def test_price_history_reads_hourly_closes():
-    route = respx.get(f"{BASE}/exchanges/840/price-history").mock(return_value=httpx.Response(200, json={
-        "exchangeId": "840", "marketId": "1", "resolution": "1h", "from": "2026-10-01T00:00:00.000Z",
-        "to": "2026-10-01T02:00:00.000Z", "coverage": {"complete": True, "projectedThroughSequence": 1},
-        "candles": [{"time": "2026-10-01T00:00:00.000Z", "open": 0.5, "high": 0.5, "low": 0.5, "close": 0.5,
-                     "vwap": 0.5, "volume": 10, "tradeCount": 1},
-                    {"time": "2026-10-01T01:00:00.000Z", "open": None, "high": None, "low": None, "close": None,
-                     "vwap": None, "volume": 0, "tradeCount": 0}]}))
-    out = api().price_history("840", 1_790_812_800.0)
-    params = route.calls[0].request.url.params
-    assert (params["from"], params["resolution"], params["tournamentId"]) == ("2026-10-01T00:00:00.000Z", "1h", "t-1")
-    assert [(c.ts, c.close) for c in out] == [(1_790_812_800.0, 0.5), (1_790_816_400.0, None)]
-
-
 def test_iso_is_utc_with_milliseconds():
     assert iso(0.0) == "1970-01-01T00:00:00.000Z"

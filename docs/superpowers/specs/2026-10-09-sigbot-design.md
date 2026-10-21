@@ -104,6 +104,11 @@ resting-quote question.
 > this strategy trades are a steady favourite–longshot bias (favourites ~3.5 points under the reference, long shots
 > ~4.5 over) that does not close in days: all 16 stops lost, and the 33 entries' gaps widened from 3.9 to 4.8 points.
 > §3.5 replaces it. The code stays for election night (§3.3), when real news reaches the tournament too.
+>
+> **Removed 2026-10-21** (owner's call): the strategy's code, its settings (`CONV_*`) and its gap-study tools
+> (`sigbot analyze`, `sigbot history`) are deleted; `STRATEGIES` takes only `arb` and `fav`. The positions it still
+> held are kept to settlement; its past results still show in `sigbot report` and the dashboard. §3.3's
+> "fair-value positions" are now the favourites (§3.5), and its sniping rule is a favourite entry with a stricter bar.
 - **Fair value per race** from Kalshi and Polymarket:
   - Take each party's mid. The tournament's "Will party X win" market pays on the unconditional probability, so mids
     are never scaled up when they sum to less than 1 (the remainder is an unlisted candidate); they are scaled down
