@@ -11,8 +11,9 @@ from dotenv import dotenv_values
 
 from .catalog import STATES
 
-# Most SUSQies the bot may have at work (open cost basis) in each stage.
-STAGE_CAPS = {"paper": 40_000.0, "live10": 10_000.0, "live40": 40_000.0, "live80": 80_000.0}
+# Most SUSQies the bot may have at work (open cost basis) in each stage. live100 is the whole balance (the owner's
+# call, 2026-10-21: no reserve, and live trading starts at live40).
+STAGE_CAPS = {"paper": 40_000.0, "live40": 40_000.0, "live80": 80_000.0, "live100": 100_000.0}
 # Strategies that can open positions: baskets, favourites held to settlement (fair-value short holds, "conv",
 # were removed 2026-10-21: what they still hold is held to settlement).
 STRATEGY_NAMES = frozenset({"arb", "fav"})
@@ -56,7 +57,7 @@ class Settings:
     catalog_refresh_s: float = 900.0
     fair_outage_alert_s: float = 1800.0
     # risk
-    cash_floor: float = 20_000.0
+    cash_floor: float = 0.0  # cash the bot never spends (none by default: live100 may use everything)
     race_cap_frac: float = 0.08
     # baskets are riskless: they get the deploy cap the favourites' cap leaves (Plan 2e); this is only a ceiling
     arb_cap_frac: float = 1.0
@@ -199,9 +200,9 @@ def _validate(s: Settings) -> None:
             raise ConfigError(f"{name.upper()} must be between 0 and 1, not {v!r}")
 
     # Budget ceiling checks (account per-minute limits)
-    if s.force_stage not in ("", "0", "live10", "live40", "live80"):
-        raise ConfigError(f"FORCE_STAGE names the one live stage to start although its gate is closed (live10, live40 "
-                          f"or live80), not {s.force_stage!r}")
+    if s.force_stage not in ("", "0", "live40", "live80", "live100"):
+        raise ConfigError(f"FORCE_STAGE names the one live stage to start although its gate is closed (live40, live80 "
+                          f"or live100), not {s.force_stage!r}")
     if s.max_orders_per_tick * 60 / s.sig_poll_s > s.write_budget:
         raise ConfigError(f"MAX_ORDERS_PER_TICK={s.max_orders_per_tick} every {s.sig_poll_s:g} s exceeds "
                           f"WRITE_BUDGET={s.write_budget} a minute")

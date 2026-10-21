@@ -8,7 +8,7 @@ which document holds what. Keep it current: update "Where we are" and "Next step
 - **Running:** practice mode (`STAGE=paper`) on the server since 2026-10-12, code at `main` c38880b (523 tests).
 - **Strategies:** baskets and favourites, both held to settlement. The fair-value short holds were removed on
   2026-10-21; the 5 practice positions they left are held to settlement.
-- **Results:** worth 100,818 at settlement (+818); live10 gate OPEN (+769).
+- **Results:** worth 100,818 at settlement (+818); the gate for the first live stage (live40) OPEN (+769).
 - **Review:** [`reviews/2026-10-21-strategy-review.md`](reviews/2026-10-21-strategy-review.md). The current plan is
   sound but small: about +2,000–2,500 by the end, roughly the top 15–20%; the top 5% needs about +15,000.
 - **Tournament end:** 2026-11-04 12:00 ET = 17:00 UTC.
@@ -27,8 +27,8 @@ which document holds what. Keep it current: update "Where we are" and "Next step
 |---|---|---|
 | A setting's value | server `/opt/sigbot/.env` (then `systemctl restart sigbot`) | Every setting and its default: `src/sigbot/config.py`; examples: `.env.example` |
 | Which strategies open positions | `STRATEGIES` (default `arb,fav`) | What a strategy already holds is always managed |
-| How much each stage may use | `config.py` `STAGE_CAPS`; `Settings.arb_cap`, `fav_cap`, `fav_base` | live10 10k, live40 40k, live80 80k; favourites sized from at most 40k |
-| Risk limits | `risk.py` | cash floor, race cap, strategy caps, net direction, daily loss stop |
+| How much each stage may use | `config.py` `STAGE_CAPS`; `Settings.arb_cap`, `fav_cap`, `fav_base` | live40 40k, live80 80k, live100 100k (the whole balance); favourites sized from at most 40k |
+| Risk limits | `risk.py` | cash floor (0 by default: `CASH_FLOOR`), race cap, strategy caps, net direction, daily loss stop |
 | Stage gates (when to move up) | `gate.py` (`DAYS_IN_PREVIOUS`) | `FORCE_STAGE=<stage>` overrides one closed gate |
 | How live orders are sent and checked | `live.py`, `reconcile.py` | orders expire after 15 s; positions compared every minute |
 | How practice fills are simulated | `paper.py` | takes only what the book shows; "contested" checks |
@@ -56,18 +56,18 @@ Server: `root@<server IP>` (Ubuntu 24.04, DigitalOcean). Code in `/opt/sigbot`, 
 - **Emergency:** `/stop` on Telegram, or `touch /opt/sigbot/data/KILL` on the server (no new entries until removed).
 - **Dashboard:** on the PC `ssh -N -L 8080:127.0.0.1:8080 root@<server IP>`, then open http://localhost:8080.
 - **Going live:** a new API key with the read and trade scopes; in `.env` replace `SIG_API_KEY` and set
-  `STAGE=live10`; `systemctl restart sigbot sigbot-feed`; revoke the old key. Then `STAGE=live40` after one clean
-  day, `live80` after two more, each when `sigbot gate` says OPEN.
+  `STAGE=live40`; `systemctl restart sigbot sigbot-feed`; revoke the old key. Then `STAGE=live80` after two clean
+  days, `live100` after one more, each when `sigbot gate` says OPEN.
 
 ## Next steps
 
 | # | When | Who | What | Done when |
 |---|---|---|---|---|
 | 1 | now | owner | Ask the organisers how markets still unresolved at noon ET Nov 4 are closed out | the answer is in this file |
-| 2 | Oct 21–22 | owner | Go live10 (steps above) | Telegram says `LIVE stage=live10`; first live fills booked |
-| 3 | ~Oct 23 | owner | live40 if `sigbot gate` is OPEN | |
+| 2 | Oct 21–22 | owner | Go live40 (steps above; live10 was dropped on Oct 21) | Telegram says `LIVE stage=live40`; first live fills booked |
+| 3 | ~Oct 24 | owner | live80 if `sigbot gate` is OPEN | |
 | 4 | done Oct 21 | Claude | Turnover study ([`reviews/2026-10-21-turnover-study.md`](reviews/2026-10-21-turnover-study.md)): **no-go**, about +150 to +250 over the remaining days | — |
-| 5 | ~Oct 25 | owner | live80 if `sigbot gate` is OPEN | |
+| 5 | ~Oct 25 | owner | live100 (the whole balance) if `sigbot gate` is OPEN | |
 | 6 | — | — | Plan 4: not built (step 4 said no-go; the lever is the favourites' size, see the optional row) | — |
 | 7 | Oct 27–Nov 1 | Claude | Plan 3, election night: flatten favourites under 0.90 from Nov 3 21:00 UTC, net direction 0, near-certain buys on the feed, `/called`, stop and cancel at 16:55 UTC Nov 4 | dry-run against the recorded feed passes |
 | 8 | Nov 3–4 | both | Watch election night; `/stop` if anything looks wrong | |

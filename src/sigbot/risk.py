@@ -2,7 +2,7 @@
 
 Exits always pass: they only reduce risk. Entries are taken in the order given and shrunk to fit:
   - nothing new while paused / stopped / the KILL file exists, or after the daily loss stop;
-  - cash never drops below CASH_FLOOR;
+  - cash never drops below CASH_FLOOR (0 by default);
   - total open cost ≤ the stage's deploy cap; per race ≤ RACE_CAP_FRAC of it; favourites ≤ Settings.fav_cap
     (FAV_CAP_FRAC of the cap, at most of FAV_SIZING_CAP); baskets ≤ Settings.arb_cap (what the favourites leave);
   - |Democrat-direction minus Republican-direction cost| ≤ NET_CAP_FRAC of it (one national bet);

@@ -204,9 +204,12 @@ error events: crashes, position mismatches, unhedged baskets.
 **Amended 2026-10-20 (Plan 2e):** with 14 days left the ladder was shortened (it was 3 days per stage), the live40
 gap study dropped (it tested the fair-value short holds, now off) and the live80 date (`LIVE80_FROM`, Nov 1) dropped
 (it was for election-week fair-value risk).
+**Amended 2026-10-21 (owner):** live trading starts at `live40` (`live10` removed; its practice gate now opens
+live40), then `live80` after 2 clean live40 days and a new `live100` (100,000, the whole balance) after 1 clean live80
+day. `CASH_FLOOR` defaults to 0: no cash is kept back.
 
 Limits are always enforced in code (`risk.py`) and override the strategies:
-- Cash ≥ 20,000.
+- Cash ≥ `CASH_FLOOR` (0 since 2026-10-21, the owner's call; it was 20,000).
 - Per race ≤ 8% of the cap; favourites ≤ 40% of it, the cap counted at most 40,000; baskets ≤ what the favourites'
   cap leaves (Plans 2d, 2e).
 - |Democrat-direction − Republican-direction cost| ≤ 10% of the cap (was 25%; 0 from 16:00 ET Nov 3).

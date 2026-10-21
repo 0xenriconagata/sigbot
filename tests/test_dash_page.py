@@ -50,7 +50,7 @@ def load_demo():
 def test_the_demo_database_builds_and_every_view_answers(tmp_path):
     now = time.time()
     load_demo().build(tmp_path, now)
-    cfg = load_settings({"SIG_API_KEY": "demo", "TOURNAMENT_SLUG": "demo", "STAGE": "live10"})
+    cfg = load_settings({"SIG_API_KEY": "demo", "TOURNAMENT_SLUG": "demo", "STAGE": "live40"})
     store = Store.read_only(tmp_path / "sigbot.db")
     for mode in ("paper", "live"):
         o = views.overview(store, cfg, mode, now)

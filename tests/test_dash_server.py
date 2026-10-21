@@ -178,13 +178,13 @@ def test_settings_follow_the_env_file(tmp_path):
     base = load_settings(env_file=str(env))
     current = dash_server.settings_from_env(base, env)
     assert current() is base
-    env.write_text("SIG_API_KEY=new-key-0123456789\nTOURNAMENT_SLUG=t\nSTAGE=live10\n")
+    env.write_text("SIG_API_KEY=new-key-0123456789\nTOURNAMENT_SLUG=t\nSTAGE=live40\n")
     st = env.stat()
     os.utime(env, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
-    assert (current().stage, current().sig_api_key) == ("live10", "new-key-0123456789")
+    assert (current().stage, current().sig_api_key) == ("live40", "new-key-0123456789")
     env.write_text("SIG_API_KEY=new-key-0123456789\nTOURNAMENT_SLUG=t\nSTAGE=bogus\n")
     os.utime(env, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000_000))
-    assert current().stage == "live10"  # a .env that does not load keeps the last good settings
+    assert current().stage == "live40"  # a .env that does not load keeps the last good settings
 
 
 def test_the_page_follows_new_settings_without_a_restart(tmp_path):
@@ -200,10 +200,10 @@ def test_the_page_follows_new_settings_without_a_restart(tmp_path):
     try:
         port = server.server_address[1]
         first = answer(port, "/api/overview?mode=paper")["health"]
-        assert first["gate"]["stage"] == "live10"
-        now[0] = replace(cfg, telegram_token=secret, stage="live10")  # the owner rotated the token, went live
+        assert first["gate"]["stage"] == "live40"
+        now[0] = replace(cfg, telegram_token=secret, stage="live40")  # the owner rotated the token, went live
         again = answer(port, "/api/overview?mode=paper")["health"]  # the bot's database did not change
-        assert secret not in json.dumps(again) and again["gate"]["stage"] == "live10"
+        assert secret not in json.dumps(again) and again["gate"]["stage"] == "live40"
         assert again["events"][0]["message"] == "HTTPError: /bot<secret>/getUpdates"
     finally:
         stop.set()

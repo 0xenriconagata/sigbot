@@ -427,7 +427,7 @@ function totals(d) {
       : "Contested fills: none checked yet");
     lines.push(`<strong>Uncontested simulated P&amp;L of ${esc(p.strategies.join(", "))}: `
       + `<span class="${tone(p.uncontested_pnl)}">${signed(p.uncontested_pnl)}</span></strong> `
-      + "(open positions at the bid; what the live10 gate counts)");
+      + "(open positions at the bid; what the live40 gate counts)");
   }
   if (l && l.error) lines.push(`Live profit unavailable (${esc(l.error)})`);
   else if (l) lines.push(`<strong>Live P&amp;L as the gates count it: <span class="${tone(l.pnl)}">`

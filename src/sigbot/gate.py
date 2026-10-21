@@ -1,12 +1,13 @@
 """Stage gates (spec §4): when the bot may put more to work.
 
-  live10  at least 2 days of practice, uncontested simulated P&L above 0 (of the strategies STRATEGIES lists, open
+  live40  at least 2 days of practice, uncontested simulated P&L above 0 (of the strategies STRATEGIES lists, open
           positions at their last bid: report.practice_results), and no error events in the last 2 days;
-  live40  at least 1 day in live10, no error events (crashes, position mismatches, unhedged baskets) in the last
-          day, and the bot's live P&L >= 0;
-  live80  at least 2 days in live40, no error events in the last 2 days, and live P&L >= 0.
+  live80  at least 2 days in live40, no error events (crashes, position mismatches, unhedged baskets) in the last
+          2 days, and the bot's live P&L >= 0;
+  live100 at least 1 day in live80, no error events in the last day, and live P&L >= 0.
 Plan 2e shortened the ladder (14 days were left) and dropped the live40 gap study (it tested the fair-value short
-holds, which are off) and the live80 date (it was for election-week fair-value risk).
+holds, which are off) and the live80 date (it was for election-week fair-value risk). On 2026-10-21 the owner chose
+to start live trading at live40 (live10 removed) and to add live100, the whole balance.
 Live P&L is the bot's own (report.live_pnl): realized, locked basket profit, open positions at their last bid; not
 the owner's positions, and not baskets marked down by the spread.
 A gate is checked when `sigbot run` starts a stage; once live trading in it has begun, a restart (a crash, a
@@ -23,9 +24,9 @@ from .report import live_pnl, practice_results
 from .store import Store
 
 DAY = 86_400.0
-NEXT = {"paper": "live10", "live10": "live40", "live40": "live80"}
-PREVIOUS = {"live10": "paper", "live40": "live10", "live80": "live40"}
-DAYS_IN_PREVIOUS = {"live40": 1.0, "live80": 2.0}  # days of clean, profitable trading in the stage before
+NEXT = {"paper": "live40", "live40": "live80", "live80": "live100"}
+PREVIOUS = {"live40": "paper", "live80": "live40", "live100": "live80"}
+DAYS_IN_PREVIOUS = {"live80": 2.0, "live100": 1.0}  # days of clean, profitable trading in the stage before
 
 
 @dataclass
@@ -64,7 +65,7 @@ def check(stage: str, store: Store, cfg: Settings, now: float) -> Gate:
     g = Gate(stage)
     if stage == "paper":
         return g
-    if stage == "live10":
+    if PREVIOUS[stage] == "paper":
         first = store.first_equity("paper")
         start = first[0] if first else now
         days = (now - start) / DAY

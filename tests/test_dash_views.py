@@ -134,9 +134,9 @@ def test_no_cycle_recorded_is_stopped_and_flags_come_from_the_controls(tmp_path)
 def test_the_latest_of_practice_and_live_status_wins():
     store, _ = book()
     store.set_kv("status:paper", json.dumps({"ts": DAY1 - 900, "stage": "paper", "loss_stopped": False}))
-    store.set_kv("status:live", json.dumps({"ts": DAY1 - 5, "stage": "live10", "loss_stopped": True}))
+    store.set_kv("status:live", json.dumps({"ts": DAY1 - 5, "stage": "live40", "loss_stopped": True}))
     s = views.status(store, CFG, DAY1)
-    assert (s["state"], s["stage"], s["loss_stopped"]) == ("running", "live10", True)
+    assert (s["state"], s["stage"], s["loss_stopped"]) == ("running", "live40", True)
 
 
 def feed_db(tmp_path, minutes=()):
@@ -167,7 +167,7 @@ def test_account_value_is_the_bots_equity_formula():
     assert a["start"] == 100_000 and a["change"] == pytest.approx(50)
     assert a["today"] == pytest.approx(99_500 + 560 - 100_000)  # at the mid, as the loss stop marks it
     assert a["loss_stop"] == pytest.approx(-3_000) and a["at_work"] == pytest.approx(500)
-    assert (a["cap"], a["floor"], a["owner_positions"]) == (40_000, 20_000, 0)
+    assert (a["cap"], a["floor"], a["owner_positions"]) == (40_000, 0, 0)
 
 
 def test_live_account_counts_your_own_positions_and_starts_at_the_first_snapshot():
@@ -175,9 +175,9 @@ def test_live_account_counts_your_own_positions_and_starts_at_the_first_snapshot
     store.set_kv("live:external", json.dumps({"x": -200.0, "y": 0.2}))  # 200 NO on x; y is below half a share
     store.record_sig_quotes(DAY1, [Quote("x", "m", 0.30, 0.40, None)])
     store.record_equity(DAY1 - 100, "live", 50_000.0, 0.0)
-    a = views.account(store, replace(CFG, stage="live10"), "live", DAY1)
+    a = views.account(store, replace(CFG, stage="live40"), "live", DAY1)
     assert a["owner_positions"] == 1 and a["value"] == pytest.approx(50_000 + 200 * 0.60)  # NO sells at 1 - ask
-    assert a["start"] == 50_000 and a["cap"] == 10_000 and a["today"] is None and a["loss_stop"] is None
+    assert a["start"] == 50_000 and a["cap"] == 40_000 and a["today"] is None and a["loss_stop"] is None
 
 
 def test_positions_list_fair_value_holdings_and_one_row_per_basket():
@@ -206,7 +206,7 @@ def test_strategy_totals_add_up_to_the_gates_live_profit():
     led.apply(fill(DAY1 + 1, "conv", "S-TX", "d", "yes", "sell", 400, 0.55, "conv-half", mode="live"))
     basket(led, DAY1 + 2, mode="live")
     store.record_sig_quotes(DAY1, [Quote("d", "m", 0.52, 0.54, None)])
-    s = views.overview(store, replace(CFG, stage="live10"), "live", DAY1 + 10)["strategies"]
+    s = views.overview(store, replace(CFG, stage="live40"), "live", DAY1 + 10)["strategies"]
     assert sum(v["realized"] + v["open"] for v in s.values()) == pytest.approx(live_pnl(store))
     assert s["conv"] == {"realized": pytest.approx(20.0), "open": pytest.approx(600 * 0.52 - 300)}
     assert s["arb"] == {"realized": 0.0, "open": pytest.approx(105.0)}
@@ -224,29 +224,29 @@ def test_health_counts_the_last_day_and_hides_secrets():
     assert [e["kind"] for e in h["events"]] == ["cycle-error", "crash"]  # newest first
     assert key not in json.dumps(h) and token not in json.dumps(h)
     assert h["events"][1]["message"] == "HTTPError: bad key <secret> via <secret>"
-    assert h["orders"] == [] and h["gate"]["stage"] == "live10" and h["gate"]["open"] is False
+    assert h["orders"] == [] and h["gate"]["stage"] == "live40" and h["gate"]["open"] is False
 
 
-def test_the_dashboards_live40_gate_is_the_one_sigbot_gate_checks():
+def test_the_dashboards_live80_gate_is_the_one_sigbot_gate_checks():
     store, _ = book("live", 0.0)
-    store.set_kv("stage:entered:live10", repr(DAY1 - 4 * 86400))
-    cfg = replace(CFG, stage="live10")
+    store.set_kv("stage:entered:live40", repr(DAY1 - 4 * 86400))
+    cfg = replace(CFG, stage="live40")
     g = views.next_gate(store, cfg, DAY1)
-    found = gate.check("live40", store, cfg, DAY1)
-    assert g["stage"] == "live40" and g["open"] is found.ok and isinstance(g["open"], bool)
+    found = gate.check("live80", store, cfg, DAY1)
+    assert g["stage"] == "live80" and g["open"] is found.ok and isinstance(g["open"], bool)
     assert g["checks"] == [{"ok": ok, "text": text} for ok, text in found.checks]
 
 
-def test_a_live40_gate_whose_stage_never_ran_keeps_its_only_check():
+def test_a_live80_gate_whose_stage_never_ran_keeps_its_only_check():
     store, _ = book("live", 0.0)
-    g = views.next_gate(store, replace(CFG, stage="live40"), DAY1)
-    assert g == {"stage": "live40", "open": False, "checks": [{"ok": False, "text": "live10 has never run"}]}
+    g = views.next_gate(store, replace(CFG, stage="live80"), DAY1)
+    assert g == {"stage": "live80", "open": False, "checks": [{"ok": False, "text": "live40 has never run"}]}
 
 
 def test_the_last_stage_has_no_next_gate():
     store, _ = book("live", 0.0)
-    store.set_kv("stage:entered:live80", repr(DAY1))
-    assert views.next_gate(store, replace(CFG, stage="live80"), DAY1) is None
+    store.set_kv("stage:entered:live100", repr(DAY1))
+    assert views.next_gate(store, replace(CFG, stage="live100"), DAY1) is None
 
 
 def test_the_overview_has_every_part_and_the_smart_score():
@@ -282,7 +282,7 @@ def test_favourites_show_at_the_bid_and_at_what_they_should_pay():
     store, led = book("live", 0.0)
     led.apply(fill(DAY1, "fav", "S-TX", "d", "yes", "buy", 1000, 0.91, "fav-entry", mode="live", fair=0.955))
     store.record_sig_quotes(DAY1, [Quote("d", "m", 0.90, 0.91, None)])
-    s = views.overview(store, replace(CFG, stage="live10"), "live", DAY1 + 10)["strategies"]
+    s = views.overview(store, replace(CFG, stage="live40"), "live", DAY1 + 10)["strategies"]
     assert s["fav"] == {"realized": 0.0, "open": pytest.approx(-10.0), "expected": pytest.approx(45.0)}
     assert sum(v["realized"] + v["open"] for v in s.values()) == pytest.approx(live_pnl(store))
 
@@ -291,5 +291,5 @@ def test_favourites_expected_at_settlement_uses_the_latest_fair_value():
     store, led = book("live", 0.0)
     led.apply(fill(DAY1, "fav", "S-TX", "d", "yes", "buy", 1000, 0.91, "fav-entry", mode="live", fair=0.955))
     store.set_kv("live:fav_fair", '{"d:yes": 0.80}')  # the reference fell; the stop found no bid near 0.80
-    s = views.overview(store, replace(CFG, stage="live10"), "live", DAY1 + 10)["strategies"]
+    s = views.overview(store, replace(CFG, stage="live40"), "live", DAY1 + 10)["strategies"]
     assert s["fav"]["expected"] == pytest.approx(-110.0)  # 1000 x 0.80 - 910

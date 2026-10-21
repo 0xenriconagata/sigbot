@@ -9,7 +9,7 @@ from sigbot.sig.client import SigError
 from sigbot.sig.models import HeldPosition, OrderResult
 from sigbot.store import Store
 
-CFG = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "STAGE": "live10"})
+CFG = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "STAGE": "live40"})
 
 
 class FakeApi:

@@ -18,7 +18,7 @@ from sigbot.sig.client import SigError
 from sigbot.sig.models import Book, HeldPosition, Level, MarketInfo, OrderFills, OrderResult, Quote
 from sigbot.store import Store
 
-CFG = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "STAGE": "live10", "KILL_FILE": "no.KILL",
+CFG = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "STAGE": "live40", "KILL_FILE": "no.KILL",
                      "ARB_CAP_FRAC": "0.30", "NET_CAP_FRAC": "0.25"})
 MARKETS = [
     MarketInfo("m1", "Will the Democratic Party win the Texas Senate?", "open", ("d",), None),
@@ -110,7 +110,7 @@ def world():
     now = [1_000_000.0]
     clock = lambda: now[0]
     x = Exchange()
-    set_market(x, "d", 0.90, 0.91)  # fair 0.955 (one source): a favourite, 108 shares up to 0.925 in live10
+    set_market(x, "d", 0.90, 0.91)  # fair 0.955 (one source): a favourite, 108 shares up to 0.925 in live40
     set_market(x, "r", 0.05, 0.06)
     set_market(x, "od", 0.50, 0.52)
     set_market(x, "or", 0.47, 0.49)

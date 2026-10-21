@@ -19,9 +19,9 @@ def test_defaults():
 
 
 def test_overrides_are_typed():
-    s = load_settings({**BASE, "STAGE": "live10", "READ_BUDGET": "60", "CASH_FLOOR": "15000",
+    s = load_settings({**BASE, "STAGE": "live40", "READ_BUDGET": "60", "CASH_FLOOR": "15000",
                        "DB_PATH": "x.db", "TELEGRAM_CHAT_ID": "42"})
-    assert s.stage == "live10" and s.deploy_cap == 10_000.0 and s.live
+    assert s.stage == "live40" and s.deploy_cap == 40_000.0 and s.live
     assert s.read_budget == 60 and isinstance(s.read_budget, int)
     assert s.cash_floor == 15_000.0
     assert s.db_path == Path("x.db")
@@ -111,8 +111,8 @@ def test_bad_strategy_settings_are_refused(name, value):
 
 
 @pytest.mark.parametrize("stage, arb, fav, base", [
-    ("paper", 24_000, 16_000, 40_000), ("live10", 6_000, 4_000, 10_000),
-    ("live40", 24_000, 16_000, 40_000), ("live80", 64_000, 16_000, 40_000)])
+    ("paper", 24_000, 16_000, 40_000), ("live40", 24_000, 16_000, 40_000),
+    ("live80", 64_000, 16_000, 40_000), ("live100", 84_000, 16_000, 40_000)])
 def test_baskets_get_what_the_favourites_cap_leaves(stage, arb, fav, base):
     s = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "STAGE": stage})
     assert (s.arb_cap, s.fav_cap, s.fav_base) == (arb, fav, base)

@@ -9,7 +9,7 @@ from sigbot.sig.models import Book, Level
 from sigbot.store import Store
 from sigbot.strategies import arb
 
-CFG = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "STAGE": "live10"})
+CFG = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "STAGE": "live40"})
 RACE = Race("S-OH", (Leg("S-OH", "D", "m1", "od", "D"), Leg("S-OH", "R", "m2", "or", "R")))
 THREE = Race("S-NE", (Leg("S-NE", "D", "m1", "a", "D"), Leg("S-NE", "R", "m2", "b", "R"),
                       Leg("S-NE", "I", "m3", "c", "I")))

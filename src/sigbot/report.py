@@ -88,7 +88,7 @@ class PracticeResults:
     counts: Counter
     contested: int
     checked: int
-    # what the live10 gate counts: the strategies STRATEGIES lists, uncontested: realized sales, locked baskets, and
+    # what the live40 gate counts: the strategies STRATEGIES lists, uncontested: realized sales, locked baskets, and
     # other open positions at their last recorded bid (a favourite's fair value is unproven until settlement)
     uncontested_pnl: float
 

@@ -73,8 +73,8 @@ def build(folder: Path, now: float) -> None:
         store.set_kv(f"{mode}:day_start_equity", repr(end - 120))
     store.record_event(now - 3 * 3600, "warning", "cycle-error", "Kalshi slow to answer: fair values kept")
     store.record_event(now - 40 * 60, "warning", "order-problem", "an order expired unfilled")
-    store.set_kv("status:live", json.dumps({"ts": now - 9, "stage": "live10", "loss_stopped": False}))
-    store.set_kv("stage:entered:live10", repr(now - DAY))
+    store.set_kv("status:live", json.dumps({"ts": now - 9, "stage": "live40", "loss_stopped": False}))
+    store.set_kv("stage:entered:live40", repr(now - DAY))
     store.set_kv("smart_score", json.dumps([{"marketType": "global", "smartScoreDecayed": 0.71, "rank": 312,
                                              "totalTraders": 4120, "isElite": False}]))
     feed = FeedStore(folder / "feed.db")
@@ -88,7 +88,7 @@ def _keep_moving(folder: Path, stop: threading.Event) -> None:
     held = False
     while not stop.wait(20):
         now = time.time()
-        store.set_kv("status:live", json.dumps({"ts": now, "stage": "live10", "loss_stopped": False}))
+        store.set_kv("status:live", json.dumps({"ts": now, "stage": "live40", "loss_stopped": False}))
         if int(now) % 60 < 20:
             px = round(random.uniform(0.45, 0.55), 3)
             led.apply(Fill(now, "live", "conv", "S-NV", "live-nv", "yes", "sell" if held else "buy", 100, px,
@@ -100,7 +100,7 @@ def main() -> None:
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
     folder = Path(tempfile.mkdtemp(prefix="sigbot-dash-demo-"))
     build(folder, time.time())
-    cfg = replace(load_settings({"SIG_API_KEY": "demo", "TOURNAMENT_SLUG": "demo", "STAGE": "live10"}),
+    cfg = replace(load_settings({"SIG_API_KEY": "demo", "TOURNAMENT_SLUG": "demo", "STAGE": "live40"}),
                   db_path=folder / "sigbot.db", feed_db_path=folder / "feed.db", kill_file=folder / "KILL",
                   dash_port=port)
     server = dash_server.make_server(cfg)

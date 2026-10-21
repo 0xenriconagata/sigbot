@@ -106,7 +106,7 @@ def test_report_prints_contested_share(tmp_path, capsys):
     assert "Contested fills: 1 of 2 (50%)" in capsys.readouterr().out
 
 
-GATE_LINE = "Uncontested simulated P&L of {} (open positions at the bid; what the live10 gate counts): {}"
+GATE_LINE = "Uncontested simulated P&L of {} (open positions at the bid; what the live40 gate counts): {}"
 
 
 def fills_and_checks(store, rows):

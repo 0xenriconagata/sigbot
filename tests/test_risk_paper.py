@@ -46,7 +46,7 @@ def test_race_cap_shrinks_order():
 
 
 def test_cash_floor():
-    rm = RiskManager(CFG, ledger(), PARTY)
+    rm = RiskManager(replace(CFG, cash_floor=20_000.0), ledger(), PARTY)
     out, notes = rm.approve([conv(qty=1000, limit=0.5)], state(cash=20_100))
     assert out[0].qty == 200
     out, notes = rm.approve([conv(qty=1000, limit=0.5)], state(cash=20_005))
@@ -257,7 +257,9 @@ def test_room_is_what_approve_would_allow():
     rm = RiskManager(CFG, led, PARTY)
     assert rm.room("arb", "S-OH", 100_000.0) < 0  # a basket race already at its cap: nothing more
     assert rm.room("arb", "S-TX", 100_000.0) == pytest.approx(3200)  # 8% of the 40,000 deploy cap
-    assert rm.room("conv", "S-TX", 20_500.0) == pytest.approx(500)  # the cash floor (20,000) binds
+    assert rm.room("conv", "S-TX", 500.0) == pytest.approx(500)  # no cash floor by default: all cash may be used
+    floored = RiskManager(replace(CFG, cash_floor=20_000.0), led, PARTY)
+    assert floored.room("conv", "S-TX", 20_500.0) == pytest.approx(500)  # a CASH_FLOOR of 20,000 binds
 
 
 def test_room_counts_the_net_direction_only_for_a_named_side():

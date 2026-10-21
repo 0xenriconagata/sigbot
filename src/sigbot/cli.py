@@ -4,7 +4,7 @@
                       and settlement values, one order book and the Smart Score as the API returns them
   sigbot map          find each race on Kalshi + Polymarket, save data/mapping.csv; show where they disagree
   sigbot verify-map   compare our Senate fair values with DeFi Rate's table
-  sigbot run          the 24/7 loop: practice (STAGE=paper) or live (live10 / live40 / live80, each through its gate)
+  sigbot run          the 24/7 loop: practice (STAGE=paper) or live (live40 / live80 / live100, each through its gate)
   sigbot gate         is the next stage open? (the evidence the gate reads, check by check)
   sigbot report       practice results (contested fills, uncontested simulated P&L), then live results
   sigbot feed         the realtime feed recorder (Plan 2b; its own service on the server): records the books and
@@ -262,7 +262,7 @@ def cmd_report(cfg: Settings) -> int:
     for line in _holding_lines(r.holdings) + [favourites_line(r.holdings, fav_fair_now(store, "paper")) or ""]:
         if line:
             print(line)
-    print(f"Uncontested simulated P&L of {', '.join(sorted(cfg.enabled))} (open positions at the bid; what the live10 "
+    print(f"Uncontested simulated P&L of {', '.join(sorted(cfg.enabled))} (open positions at the bid; what the live40 "
           f"gate counts): {r.uncontested_pnl:+,.0f}")
     lv = live_results(store)
     if lv.active:
@@ -287,7 +287,7 @@ def cmd_gate(cfg: Settings) -> int:
     store = Store(cfg.db_path)
     stage = cfg.stage if cfg.live and gate.entered(store, cfg.stage) is None else gate.NEXT.get(cfg.stage)
     if stage is None:
-        print("live80 is the last stage.")
+        print("live100 is the last stage.")
         return 0
     print(gate.check(stage, store, cfg, time.time()).text())
     return 0
