@@ -3,6 +3,8 @@
 Automated trader for the **Susquehanna Predictions Cup – Midterm Elections** (Oct 1 – Nov 4, 2026, 12:00 ET),
 using the official Super Market API. Goal: a steady top-percentile finish with a clean trading record.
 
+**Where the project stands, where each rule lives and what comes next: [`docs/PROJECT.md`](docs/PROJECT.md).**
+
 It runs these strategies, all of which only take orders already on the book. `STRATEGIES` says which may open new
 positions (default `arb,fav`); whatever any of them holds is always managed.
 
