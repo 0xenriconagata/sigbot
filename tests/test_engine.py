@@ -659,3 +659,11 @@ def test_a_favourite_far_too_cheap_to_be_true_is_not_bought(fav_world):
     set_market(api, "d", 0.59, 0.60)  # 35 points under fair: a mapping mistake, far more likely than a bargain
     assert engine.tick() == [] and ledger.holdings == {} and api.book_reads == 0
     assert any("S-TX" in m and "mapping" in m for m in sent)
+
+
+def test_status_shows_equity_at_sell_prices_and_at_settlement(fav_world):
+    engine, api, ledger, now, _ = fav_world
+    engine.tick()  # buys 432 D YES at 0.91, fair 0.955, bid 0.90
+    text = engine.status_text()
+    assert "equity 99,996 at sell prices" in text
+    assert "at settlement 100,019 (+19 since start)" in text

@@ -3,7 +3,7 @@
 Practice: only uncontested profit counts towards going live (spec §4). A realized sale is contested when it, or
 any buy since its holding was last opened, was checked contested; a held basket is contested when any of its
 legs' buys since then was. Live: realized profit per strategy and the equity since live trading began; for the
-gates, the bot's own P&L (`live_pnl`).
+gates, the bot's own P&L (`live_pnl`). For /status: what the holdings should pay at settlement (`settlement_value`).
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Mapping, Optional, Tuple
 
 from .config import Settings
-from .ledger import Ledger
+from .ledger import Ledger, value_of
 from .ledger_types import Holding
 from .sig.models import Quote
 from .store import Store
@@ -46,6 +46,22 @@ def expected_at_settlement(holdings: List[Holding], fair_now: Optional[Mapping[s
     now = fair_now or {}
     return sum(h.qty * now.get(fav_key(h), h.fair_entry) - h.cost for h in holdings
                if h.strategy == "fav" and (fav_key(h) in now or h.fair_entry is not None))
+
+
+def settlement_value(holdings: List[Holding], quotes: Mapping[str, Quote], fair_now: Mapping[str, float]) -> float:
+    """What `holdings` should pay at settlement: a basket its cost plus its locked profit (legs beyond the complete
+    sets count for nothing, as in `locked_profit`), a favourite its latest fair value (the one it was bought at when
+    none is saved), anything else its bid now (`value_of`)."""
+    baskets: Dict[str, List[Holding]] = defaultdict(list)
+    total = 0.0
+    for h in holdings:
+        if h.strategy == "arb":
+            baskets[h.race].append(h)
+        elif h.strategy == "fav" and (fav_key(h) in fair_now or h.fair_entry is not None):
+            total += h.qty * fair_now.get(fav_key(h), h.fair_entry)
+        else:
+            total += value_of([h], quotes)
+    return total + sum(sum(h.cost for h in legs) + locked_profit(legs)[1] for legs in baskets.values())
 
 
 def favourites_line(holdings: List[Holding], fair_now: Optional[Mapping[str, float]] = None) -> Optional[str]:

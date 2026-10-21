@@ -379,3 +379,9 @@ def test_a_market_listed_after_a_basket_was_bought_leaves_the_basket_alone(world
         now[0] += CFG.arb_repair_s
     assert {(h.exchange_id, h.qty) for h in ledger.of("arb")} == {("od", 100), ("or", 100)}
     assert engine.store.events_since(0, "error") == []
+
+
+def test_live_status_before_the_first_heartbeat_has_no_since_start(world):
+    engine = world[0]
+    text = engine.status_text()  # no live equity recorded yet: the start is unknown
+    assert "at settlement " in text and "since start" not in text

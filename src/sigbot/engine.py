@@ -36,6 +36,7 @@ from .catalog import Catalog, Race
 from .config import Settings
 from .fair import FairValue, fair_value
 from .ledger import Ledger, value_of
+from .report import settlement_value
 from .ledger_types import Fill, Holding, Intent
 from .notify import Control, Telegram
 from .refs.mapping import MapRow
@@ -618,8 +619,16 @@ class Engine:
         if self.reconciler is not None:
             flags += f" | resting orders {len(getattr(self.executor, 'orders', {}))}"
             flags += f" | your positions {len(self._owner_exchanges())}"
+        owner = self.reconciler.external_holdings() if self.reconciler else []
+        settled = (self.ledger.cash + settlement_value(self.ledger.snapshot(), self.quotes, self._fav_fair_saved or {})
+                   + value_of(owner, self.quotes))
+        first = self.store.first_equity("live") if self.reconciler else None
+        start = self.cfg.paper_start_cash if self.reconciler is None else first[2] if first else None
+        since = f" ({settled - start:+,.0f} since start)" if start is not None else ""
         return (f"{self.executor.mode.upper()} stage={self.cfg.stage}{flags}\n"
-                f"equity {self.equity():,.0f} | cash {self.ledger.cash:,.0f} | at work {self.ledger.cost():,.0f}\n"
+                f"equity {self.equity():,.0f} at sell prices | cash {self.ledger.cash:,.0f} | at work "
+                f"{self.ledger.cost():,.0f}\n"
+                f"at settlement {settled:,.0f}{since}: baskets at their locked profit, favourites at their fair value\n"
                 f"net direction {self.ledger.net_direction(self.catalog.party_of_exchange()):+,.0f} | "
                 f"positions {len(self.ledger.snapshot())} | fair values {len(self.fair)}/{len(self.mapping)} races\n"
                 f"last cycle {age}")
