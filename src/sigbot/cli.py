@@ -278,7 +278,8 @@ def cmd_report(cfg: Settings) -> int:
     for line in _holding_lines(r.holdings) + [favourites_line(r.holdings, fav_fair_now(store, "paper")) or ""]:
         if line:
             print(line)
-    print(f"Uncontested simulated P&L: {r.uncontested_pnl:+,.0f}")
+    print(f"Uncontested simulated P&L of {', '.join(sorted(cfg.enabled))} (open positions at the bid; what the live10 "
+          f"gate counts): {r.uncontested_pnl:+,.0f}")
     lv = live_results(store)
     if lv.active:
         since = datetime.fromtimestamp(lv.started, timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if lv.started else "?"

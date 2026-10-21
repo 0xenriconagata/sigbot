@@ -106,6 +106,9 @@ def test_report_prints_contested_share(tmp_path, capsys):
     assert "Contested fills: 1 of 2 (50%)" in capsys.readouterr().out
 
 
+GATE_LINE = "Uncontested simulated P&L of {} (open positions at the bid; what the live10 gate counts): {}"
+
+
 def fills_and_checks(store, rows):
     """rows: (fill, contested or None when the fill was never checked)."""
     led = Ledger(store, "paper", 100_000.0)
@@ -121,7 +124,7 @@ def conv_fill(ts, race, ex, action, qty, price):
 
 
 def test_report_splits_round_trips_into_uncontested_and_contested(tmp_path, capsys):
-    c = cfg(tmp_path)
+    c = cfg(tmp_path, strategies="arb,fav,conv")  # the gate's line counts the strategies STRATEGIES lists
     store = Store(c.db_path)
     fills_and_checks(store, [
         (conv_fill(1, "S-TX", "d", "buy", 1000, 0.58), False),
@@ -139,7 +142,7 @@ def test_report_splits_round_trips_into_uncontested_and_contested(tmp_path, caps
     assert "Realized round trips: uncontested +22, contested +10" in out
     assert "Contested fills: 3 of 7 (43%)" in out
     assert "a fill is contested when its average price is no longer at the top of the book one cycle later" in out
-    assert out.strip().splitlines()[-1] == "Uncontested simulated P&L: +22"
+    assert out.strip().splitlines()[-1] == GATE_LINE.format("arb, conv, fav", "+22")
 
 
 def test_report_counts_the_profit_locked_in_held_baskets(tmp_path, capsys):
@@ -155,17 +158,17 @@ def test_report_counts_the_profit_locked_in_held_baskets(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "Locked basket profit: uncontested +15, contested -20" in out
     assert "S-OH: 500 sets, +15 locked" in out and "S-TX: 100 sets, -20 locked (contested)" in out
-    assert out.strip().splitlines()[-1] == "Uncontested simulated P&L: +15"
+    assert out.strip().splitlines()[-1] == GATE_LINE.format("arb, fav", "+15")
 
 
 def test_report_says_when_no_fill_was_checked_yet(tmp_path, capsys):
-    c = cfg(tmp_path)
+    c = cfg(tmp_path, strategies="arb,fav,conv")
     store = Store(c.db_path)
     fills_and_checks(store, [(conv_fill(1, "S-TX", "d", "buy", 100, 0.58), None)])
     assert cli.cmd_report(c) == 0
     out = capsys.readouterr().out
     assert "Contested fills: none checked yet" in out and "Locked basket profit: no baskets held" in out
-    assert out.strip().splitlines()[-1] == "Uncontested simulated P&L: +0"
+    assert out.strip().splitlines()[-1] == GATE_LINE.format("arb, conv, fav", "+0")
 
 
 def test_a_bad_mapping_row_is_a_config_error_not_a_crash(tmp_path):

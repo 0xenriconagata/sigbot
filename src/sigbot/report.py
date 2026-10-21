@@ -1,8 +1,8 @@
 """What `sigbot report` prints, computed from the store (read only), and what the stage gates read.
 
-Practice: only uncontested profit counts towards going live (spec §4). A realized sale is contested when it, or
-any buy since its holding was last opened, was checked contested; a held basket is contested when any of its
-legs' buys since then was. Live: realized profit per strategy and the equity since live trading began; for the
+Practice: only uncontested profit of the strategies STRATEGIES lists counts towards going live (spec §4, Plan 2e).
+A realized sale is contested when it, or any buy since its holding was last opened, was checked contested; a held
+basket is contested when any of its legs' buys since then was. Live: realized profit per strategy and the equity since live trading began; for the
 gates, the bot's own P&L (`live_pnl`). For /status: what the holdings should pay at settlement (`settlement_value`).
 """
 from __future__ import annotations
@@ -87,10 +87,9 @@ class PracticeResults:
     counts: Counter
     contested: int
     checked: int
-
-    @property
-    def uncontested_pnl(self) -> float:
-        return self.trips[False] + self.locked[False]
+    # what the live10 gate counts: the strategies STRATEGIES lists, uncontested: realized sales, locked baskets, and
+    # other open positions at their last recorded bid (a favourite's fair value is unproven until settlement)
+    uncontested_pnl: float
 
 
 def practice_results(store: Store, cfg: Settings) -> PracticeResults:
@@ -100,6 +99,7 @@ def practice_results(store: Store, cfg: Settings) -> PracticeResults:
     realized: Dict[str, float] = defaultdict(float)
     counts: Counter = Counter()
     trips = {False: 0.0, True: 0.0}
+    pnl = 0.0
     tainted: Dict[tuple, bool] = {}  # holding → a buy since it was last opened was checked contested
     for f in store.fills("paper"):
         key = (f.strategy, f.race, f.exchange_id, f.side)
@@ -110,22 +110,29 @@ def practice_results(store: Store, cfg: Settings) -> PracticeResults:
         realized[f.strategy] += profit
         if f.action == "sell":
             trips[tainted.get(key, False) or hit] += profit
+            if f.strategy in cfg.enabled and not (tainted.get(key, False) or hit):
+                pnl += profit
         counts[f.reason] += 1
     baskets: Dict[str, list] = defaultdict(list)
     for h in replay.snapshot():
         if h.strategy == "arb":
             baskets[h.race].append(h)
+        elif h.strategy in cfg.enabled and not tainted.get(h.key, False):
+            pnl += _open_gain(store, h)
     locked = {False: 0.0, True: 0.0}
     lines = []
     for race, legs in sorted(baskets.items()):
         sets, profit = locked_profit(legs)
         bad = any(tainted.get(h.key, False) for h in legs)
         locked[bad] += profit
+        if not bad and "arb" in cfg.enabled:
+            pnl += profit
         lines.append(f"  {race}: {sets:.0f} sets, {profit:+,.0f} locked{' (contested)' if bad else ''}")
     eq = store.latest_equity("paper")
     contested, checked = store.paper_checks()
     return PracticeResults(cfg.paper_start_cash if cash is None else cash, store.load_holdings("paper"),
-                           eq[2] if eq else None, dict(realized), trips, locked, lines, counts, contested, checked)
+                           eq[2] if eq else None, dict(realized), trips, locked, lines, counts, contested, checked,
+                           pnl)
 
 
 @dataclass
@@ -144,6 +151,13 @@ class LiveResults:
         return self.started is not None or bool(self.counts) or bool(self.holdings)
 
 
+def _open_gain(store: Store, h: Holding) -> float:
+    """An open position at its last recorded exit price, against its cost (0 without a price)."""
+    row = store.latest_sig_quote(h.exchange_id)
+    px = Quote(h.exchange_id, "", *row).exit_price(h.side) if row else None
+    return h.qty * px - h.cost if px is not None else 0.0
+
+
 def live_pnl(store: Store) -> float:
     """The bot's own live P&L: realized, plus the profit locked in the baskets it holds, plus open fair-value
     positions at their last recorded exit price (at cost when none). The owner's positions are not in it, and a
@@ -155,9 +169,7 @@ def live_pnl(store: Store) -> float:
         if h.strategy == "arb":
             baskets[h.race].append(h)
             continue
-        row = store.latest_sig_quote(h.exchange_id)
-        px = Quote(h.exchange_id, "", *row).exit_price(h.side) if row else None
-        total += h.qty * px - h.cost if px is not None else 0.0
+        total += _open_gain(store, h)
     for legs in baskets.values():
         total += locked_profit(legs)[1]
     return total

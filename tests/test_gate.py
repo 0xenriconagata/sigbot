@@ -25,9 +25,9 @@ def practise(store, days, profit=True):
     store.record_equity(T0, "paper", 100_000.0, 0.0)
     store.record_equity(T0 + days * DAY, "paper", 100_000.0, 0.0)
     led = Ledger(store, "paper", 100_000.0)
-    led.apply(Fill(T0 + 60, "paper", "conv", "S-TX", "d", "yes", "buy", 1000, 0.58, "conv-entry"))
-    led.apply(Fill(T0 + 120, "paper", "conv", "S-TX", "d", "yes", "sell", 1000, 0.62 if profit else 0.55,
-                   "conv-exit"))
+    led.apply(Fill(T0 + 60, "paper", "fav", "S-TX", "d", "yes", "buy", 1000, 0.58, "fav-entry"))
+    led.apply(Fill(T0 + 120, "paper", "fav", "S-TX", "d", "yes", "sell", 1000, 0.62 if profit else 0.55,
+                   "fav-exit"))
 
 
 def live(store, stage, began, pnl=0.0):
@@ -227,3 +227,34 @@ def test_a_passing_auth_failure_at_live_start_is_left_to_the_restart(tmp_path, m
     c = start_live(tmp_path, monkeypatch, FakeLiveApi(SigError(401, "UNAUTHORIZED", "upstream auth failed")))
     with pytest.raises(SigError):  # exit 1: systemd starts it again
         cli.cmd_run(c)
+
+
+def test_the_live10_gate_leaves_out_strategies_that_are_switched_off(tmp_path):
+    c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")  # STRATEGIES defaults to arb,fav
+    practise(store, 3)  # fav +40
+    led = Ledger(store, "paper", 100_000.0)
+    led.apply(Fill(T0 + 200, "paper", "conv", "S-OH", "od", "yes", "buy", 1000, 0.50, "conv-entry"))
+    led.apply(Fill(T0 + 300, "paper", "conv", "S-OH", "od", "yes", "sell", 1000, 0.45, "conv-stop"))  # -50
+    assert "uncontested simulated P&L +40" in gate.check("live10", store, c, T0 + 3 * DAY).text()
+    on = replace(c, strategies="arb,fav,conv")
+    assert "uncontested simulated P&L -10" in gate.check("live10", store, on, T0 + 3 * DAY).text()
+
+
+def test_an_open_favourite_counts_at_its_last_bid_and_at_cost_without_one(tmp_path):
+    c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
+    practise(store, 3)
+    Ledger(store, "paper", 100_000.0).apply(
+        Fill(T0 + 200, "paper", "fav", "S-WY", "w", "yes", "buy", 1000, 0.90, "fav-entry", fair=0.95))
+    assert "P&L +40" in gate.check("live10", store, c, T0 + 3 * DAY).text()  # no quote yet: at cost
+    store.record_sig_quotes(T0 + 400, [Quote("w", "m", 0.88, 0.90, None)])
+    assert "P&L +20" in gate.check("live10", store, c, T0 + 3 * DAY).text()  # 1000 x (0.88 - 0.90)
+
+
+def test_a_contested_favourite_buy_is_left_out_of_the_gate(tmp_path):
+    c, store = cfg(tmp_path), Store(tmp_path / "db.sqlite")
+    practise(store, 3)
+    Ledger(store, "paper", 100_000.0).apply(
+        Fill(T0 + 200, "paper", "fav", "S-WY", "w", "yes", "buy", 1000, 0.90, "fav-entry", fair=0.95))
+    store.record_sig_quotes(T0 + 400, [Quote("w", "m", 0.80, 0.82, None)])
+    store.record_paper_check(T0 + 215, "w", "yes", "buy", 0.90, True, T0 + 200)
+    assert "P&L +40" in gate.check("live10", store, c, T0 + 3 * DAY).text()

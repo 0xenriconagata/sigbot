@@ -1,6 +1,7 @@
 """Stage gates (spec §4): when the bot may put more to work.
 
-  live10  at least 2 days of practice, uncontested simulated P&L above 0, and no error events in the last 2 days;
+  live10  at least 2 days of practice, uncontested simulated P&L above 0 (of the strategies STRATEGIES lists, open
+          positions at their last bid: report.practice_results), and no error events in the last 2 days;
   live40  at least 3 days in live10, no error events (crashes, position mismatches, unhedged baskets) in the last
           3 days, the bot's live P&L >= 0, and the gap study showing the tournament's price doing at least half
           of the closing (what pays a fair-value trade);
