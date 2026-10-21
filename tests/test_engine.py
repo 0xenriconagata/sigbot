@@ -250,6 +250,7 @@ def test_daily_summary_includes_smart_score(world):
     now[0] += 86_400
     engine.tick()
     assert any("Daily summary" in m and "Smart Score (global): 61.5" in m for m in sent)
+    assert any("equity at mid " in m for m in sent)  # /status below it shows equity at sell prices
     assert ledger.store.get_kv("smart_score")  # the latest
     assert "61.5" in ledger.store.get_kv(f"smart_score:{first_day}")  # and kept for the day it summarises
 
@@ -649,3 +650,12 @@ def test_expected_at_settlement_follows_the_reference(fav_world):
     assert engine.tick() == [] and ledger.of("fav")[0].qty == 432
     line = favourites_line(ledger.snapshot(), fav_fair_now(ledger.store, "paper"))
     assert "expected at settlement -48 (at the latest fair values)" in line  # 432 x (0.80 - 0.91)
+
+
+def test_a_favourite_far_too_cheap_to_be_true_is_not_bought(fav_world):
+    engine, api, ledger, now, _ = fav_world
+    sent = []
+    engine.telegram.send = sent.append
+    set_market(api, "d", 0.59, 0.60)  # 35 points under fair: a mapping mistake, far more likely than a bargain
+    assert engine.tick() == [] and ledger.holdings == {} and api.book_reads == 0
+    assert any("S-TX" in m and "mapping" in m for m in sent)

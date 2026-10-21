@@ -380,6 +380,11 @@ class Engine:
                     or self.ledger.owner(race_key) is not None):
                 continue
             p = fav.pick(race, fv, self.quotes, self.cfg)
+            if p and p.fair - p.price > fav.MAX_GAP:
+                self.telegram.alert(f"fav-gap-{race_key}", f"{race_key}: the tournament sells {p.side.upper()} at "
+                                    f"{p.price:.3f} against a fair value of {p.fair:.3f}: not bought. Check the "
+                                    "race's rows in mapping.csv.", every=6 * 3600)
+                continue
             if p and self._skip_unsizable(race_key, (p.exchange_id, p.side, p.price), now):
                 continue
             if p and self._room_for("fav", race_key, self.cfg.min_order_qty * p.price, p.exchange_id, p.side):
@@ -561,7 +566,7 @@ class Engine:
         self.store.set_kv(f"{self.ledger.mode}:day", day)
         self.store.set_kv(f"{self.ledger.mode}:day_start_equity", repr(equity))
         if last_day is not None and last_start is not None and day != last_day:
-            self.telegram.send(f"Daily summary {last_day}: equity {equity:,.0f} "
+            self.telegram.send(f"Daily summary {last_day}: equity at mid {equity:,.0f} "
                                f"({equity - last_start:+,.0f} today)\n{self.status_text()}"
                                f"\n{self._smart_score_line(last_day)}")
 

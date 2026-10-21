@@ -9,6 +9,7 @@ Entry: a side whose fair value is at least FAV_MIN_FAIR and whose ask sits at le
 uncertainty under it; the best expected return per race; FAV_STAKE_FRAC of the deploy cap (half when only one
 source backs the fair value), taking at most FAV_DEPTH_FRAC of each book level up to the bar. Never a chamber race,
 never a state on FAV_SKIP_STATES (slow counts and runoffs: the race may be unresolved when the tournament ends).
+A gap over MAX_GAP is not bought: the engine alerts instead (a swapped mapping row looks like a huge bargain).
 Exits, checked every cycle:
   - the gap paid now: sell everything once the tournament bids at least the fair value (and above the cost);
   - the reference changed its mind: sell everything once the fair value falls under FAV_EXIT_FAIR, but never more
@@ -30,6 +31,7 @@ from ..sig.models import Book, Quote
 from .book import TICK, tick_down, walk
 
 STOP_SLIP = 0.01  # a stop sells at most this far under the best bid now
+MAX_GAP = 0.20  # a wider gap is far more likely a mapping mistake than a bargain (practice's widest: 0.118)
 
 
 @dataclass(frozen=True)
