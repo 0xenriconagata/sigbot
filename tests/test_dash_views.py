@@ -74,6 +74,7 @@ def test_profit_per_utc_day_and_strategy():
                          {"day": "2026-10-12", "arb": 0.0, "fav": 0.0, "conv": pytest.approx(-5.0)}]
     assert r["realized"] == {"arb": 0.0, "fav": 0.0, "conv": pytest.approx(0.0)} and r["live"] is None
     assert r["practice"]["checked"] == 0 and r["practice"]["uncontested_pnl"] == pytest.approx(0.0)
+    assert r["practice"]["strategies"] == sorted(CFG.enabled)  # the page names what the gate's figure counts
 
 
 def test_held_baskets_and_live_profit_match_the_report():

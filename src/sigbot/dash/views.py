@@ -137,7 +137,8 @@ def _practice(store: Store, cfg: Settings) -> Dict[str, Any]:
     p = practice_results(store, cfg)
     return {"trips": {"uncontested": p.trips[False], "contested": p.trips[True]},
             "locked": {"uncontested": p.locked[False], "contested": p.locked[True]},
-            "uncontested_pnl": p.uncontested_pnl, "contested": p.contested, "checked": p.checked}
+            "uncontested_pnl": p.uncontested_pnl, "contested": p.contested, "checked": p.checked,
+            "strategies": sorted(cfg.enabled)}
 
 
 def _live(store: Store) -> Dict[str, Any]:

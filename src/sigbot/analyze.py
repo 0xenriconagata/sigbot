@@ -113,12 +113,6 @@ def summary(eps: List[Episode]) -> str:
     return "\n".join(lines)
 
 
-def share_by_tournament(eps: List[Episode]) -> Optional[float]:
-    """Of the gaps that closed, the average share the tournament's price did (None: none closed yet)."""
-    via = [e.by_sig for e in eps if e.closed_after_h is not None and e.by_sig is not None]
-    return statistics.mean(via) if via else None
-
-
 def run(store, mapping: Dict[str, list], catalog_legs: Dict[str, Dict[str, str]], cfg: Settings) -> str:
     return summary(collect(store, mapping, catalog_legs, cfg))
 

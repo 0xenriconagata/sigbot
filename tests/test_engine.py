@@ -667,3 +667,14 @@ def test_status_shows_equity_at_sell_prices_and_at_settlement(fav_world):
     text = engine.status_text()
     assert "equity 99,996 at sell prices" in text
     assert "at settlement 100,019 (+19 since start)" in text
+
+
+def test_a_basket_is_sold_early_when_favourites_still_held_leave_baskets_short_of_their_cap(world):
+    engine, api, ledger, now, _ = world
+    engine.cfg = engine.risk.cfg = replace(CFG, strategies="arb", arb_cap_frac=1.0)  # favourites switched off...
+    ledger.apply(Fill(now[0], "paper", "fav", "S-OH", "od", "yes", "buy", 20_000, 0.60, "fav-entry"))  # ...12,000 held
+    for ex, px in (("d", 0.48), ("r", 0.49)):  # 27,000 sets at 0.97: 26,190, over 80% of the 28,000 baskets can reach
+        ledger.apply(Fill(now[0], "paper", "arb", "S-TX", ex, "no", "buy", 27_000, px, "arb-entry"))
+    set_market(api, "d", 0.49, 0.50)
+    set_market(api, "r", 0.505, 0.51)  # not a buy (bids 0.995); selling pays 0.99 a set: over cost + half the profit
+    assert "arb-exit" in {f.reason for f in engine.tick()}

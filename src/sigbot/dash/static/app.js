@@ -343,9 +343,8 @@ function strategies(s, trips) {
 function gateHtml(g) {
   if (g === null) return `<p class="muted">live80 is the last stage.</p>`;
   if (failed(g)) return failed(g);
-  const verdict = g.open === true ? "open" : g.open === false ? "closed" : "check with sigbot gate";
-  const mark = (ok) => ok === true ? `<span class="pos">ok</span>` : ok === false ? `<span class="neg">not yet</span>`
-    : `<span class="muted">?</span>`;
+  const verdict = g.open ? "open" : "closed";
+  const mark = (ok) => ok ? `<span class="pos">ok</span>` : `<span class="neg">not yet</span>`;
   return `<p>Next gate, ${esc(g.stage)}: <strong>${verdict}</strong></p><ul class="checks">`
     + g.checks.map((c) => `<li>${mark(c.ok)} ${esc(c.text)}</li>`).join("") + "</ul>";
 }
@@ -426,8 +425,9 @@ function totals(d) {
     lines.push(p.checked ? `Contested fills: ${p.contested} of ${p.checked} `
       + `(${Math.round(p.contested / p.checked * 100)}%); practice profit on those is optimistic`
       : "Contested fills: none checked yet");
-    lines.push(`<strong>Uncontested simulated P&amp;L: <span class="${tone(p.uncontested_pnl)}">`
-      + `${signed(p.uncontested_pnl)}</span></strong> (what the live10 gate reads)`);
+    lines.push(`<strong>Uncontested simulated P&amp;L of ${esc(p.strategies.join(", "))}: `
+      + `<span class="${tone(p.uncontested_pnl)}">${signed(p.uncontested_pnl)}</span></strong> `
+      + "(open positions at the bid; what the live10 gate counts)");
   }
   if (l && l.error) lines.push(`Live profit unavailable (${esc(l.error)})`);
   else if (l) lines.push(`<strong>Live P&amp;L as the gates count it: <span class="${tone(l.pnl)}">`

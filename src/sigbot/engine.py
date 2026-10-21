@@ -260,7 +260,8 @@ class Engine:
             i = fav.exit_intent(h, self._side_fair(h), self.quotes.get(h.exchange_id), self.cfg)
             if i and self._book(h.exchange_id, force=True):
                 out.append(i)
-        cap = self.cfg.arb_cap
+        # what baskets can reach: their cap, or less while other strategies' holdings use the rest of the deploy cap
+        cap = min(self.cfg.arb_cap, self.cfg.deploy_cap - (self.ledger.cost() - self.ledger.cost(strategy="arb")))
         capital_bound = self.ledger.cost(strategy="arb") >= self.cfg.arb_capital_bound_frac * cap
         for race_key in sorted({h.race for h in self.ledger.of("arb")}):
             if race_key in claimed:
