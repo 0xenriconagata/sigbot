@@ -9,19 +9,19 @@ positions (default `arb,fav`); whatever any of them holds is always managed.
 - **Baskets (risk-free):** when a race's party markets have YES bids adding up to more than 1, buy NO on every
   party. One of them must lose, so the basket pays at least `k − 1` per set. Baskets are held to settlement; they
   are sold early only for more than they will pay at settlement or, when most of the basket budget is tied up, for
-  at least half of the profit they locked in. Baskets may use 60% of the stage's cap (`ARB_CAP_FRAC`), and a race
-  already at its limits never uses up the cycle's order-book reads.
-- **Favourites (held to settlement):** fair value = Kalshi + Polymarket prices (real money), blended. The tournament
-  prices favourites a few points under real money and long shots over it, and that gap does not close for days.
-  So the bot buys a side that real money prices at 0.90 or more when the tournament sells it about 2.5 points
-  cheaper (more with only one source), 2% of the cap per race (half with one source, 40% of the cap in all,
-  `FAV_*` settings), and holds it until the race resolves. It sells early only when the tournament pays the fair
-  value, or when real money drops the side under 0.85 and the tournament still bids near the new fair value. Since
-  the tournament usually bids a few points under real money, that second sale is rare: a favourite whose reference
-  falls is mostly held to settlement. Never on chamber control, and never in AK, AZ, CA, GA, LA, ME, NV, OR or WA
-  (`FAV_SKIP_STATES`: slow counts and runoffs could leave a race unresolved when the tournament ends). Expect
-  favourites to look slightly negative at the bid until they settle: `sigbot report` also shows what they should
-  pay at their latest fair values.
+  at least half of the profit they locked in. Baskets may use what the favourites' cap leaves (60% of the stage's
+  cap up to live40, 64,000 in live80), and a race already at its limits never uses up the cycle's order-book reads.
+- **Favourites (held to settlement):** fair value = Kalshi + Polymarket prices (real money), blended. The
+  tournament prices favourites a few points under real money and long shots over it, and that gap does not close for
+  days. So the bot buys a side that real money prices at 0.90 or more when the tournament sells it about 2.5 points
+  cheaper (more with only one source), 2% of the cap per race (half with one source, 40% of the cap in all, the cap
+  counted at most 40,000: `FAV_SIZING_CAP`; `FAV_*` settings), and holds it until the race resolves. It sells early
+  only when the tournament pays the fair value, or when real money drops the side under 0.85 and the tournament
+  still bids near the new fair value. Since the tournament usually bids a few points under real money, that second
+  sale is rare: a favourite whose reference falls is mostly held to settlement. Never on chamber control, and never
+  in AK, AZ, CA, GA, LA, ME, NV, OR or WA (`FAV_SKIP_STATES`: slow counts and runoffs could leave a race unresolved
+  when the tournament ends). Expect favourites to look slightly negative at the bid until they settle: `sigbot
+  report` also shows what they should pay at their latest fair values.
 - **Fair value (short holds), off by default:** buy when the tournament's price is more than ~2–4 points cheaper than
   fair; take half at half-way, the rest near fair; stop out if the price or the fair value moves against the
   position. In practice (Oct 12–15) its gaps did not close and all 16 stops lost; `STRATEGIES=arb,fav,conv` turns it

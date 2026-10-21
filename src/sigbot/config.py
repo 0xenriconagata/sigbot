@@ -59,7 +59,8 @@ class Settings:
     # risk
     cash_floor: float = 20_000.0
     race_cap_frac: float = 0.08
-    arb_cap_frac: float = 0.60  # baskets are riskless: most of the deploy cap (practice review 2026-10-15)
+    # baskets are riskless: they get the deploy cap the favourites' cap leaves (Plan 2e); this is only a ceiling
+    arb_cap_frac: float = 1.0
     net_cap_frac: float = 0.10
     daily_loss_frac: float = 0.03
     min_order_qty: int = 25
@@ -100,6 +101,7 @@ class Settings:
     # FAV_EXIT_FAIR. Never a chamber race or a state on FAV_SKIP_STATES (slow counts, runoffs: maybe unresolved
     # when the tournament ends)
     fav_cap_frac: float = 0.40
+    fav_sizing_cap: float = 40_000.0  # favourites are sized from min(deploy cap, this): above it only baskets grow
     fav_min_fair: float = 0.90
     fav_min_edge: float = 0.015
     fav_exit_fair: float = 0.85
@@ -116,6 +118,21 @@ class Settings:
     @property
     def deploy_cap(self) -> float:
         return STAGE_CAPS[self.stage]
+
+    @property
+    def fav_base(self) -> float:
+        """What favourites are sized from: their cap and stakes never grow past what practice tested."""
+        return min(self.deploy_cap, self.fav_sizing_cap)
+
+    @property
+    def fav_cap(self) -> float:
+        """Most the favourites may cost in all (0 when STRATEGIES leaves them out: their room goes to baskets)."""
+        return self.fav_base * self.fav_cap_frac if "fav" in self.enabled else 0.0
+
+    @property
+    def arb_cap(self) -> float:
+        """Most the baskets may cost in all: what the favourites' cap leaves, at most ARB_CAP_FRAC of the cap."""
+        return min(self.deploy_cap * self.arb_cap_frac, self.deploy_cap - self.fav_cap)
 
     @property
     def live(self) -> bool:
@@ -172,7 +189,8 @@ def _validate(s: Settings) -> None:
     positive = ("read_budget", "write_budget", "sig_poll_s", "ref_poll_s", "ref_max_age_s", "min_order_qty",
                 "paper_start_cash", "arb_max_sets", "kalshi_min_oi", "poly_min_depth", "catalog_refresh_s",
                 "fair_outage_alert_s", "conv_max_hold_h", "arb_min_profit", "conv_min_edge", "conv_stop",
-                "live_order_expiry_s", "max_orders_per_tick", "arb_repair_s", "reconcile_s", "conv_stop_confirm_s")
+                "live_order_expiry_s", "max_orders_per_tick", "arb_repair_s", "reconcile_s", "conv_stop_confirm_s",
+                "fav_sizing_cap")
     non_negative = ("conv_exit_band", "conv_unc_mult", "cash_floor", "max_books_per_tick", "conv_stop_cooldown_h")
     fractions = ("race_cap_frac", "arb_cap_frac", "net_cap_frac", "daily_loss_frac", "arb_depth_frac",
                  "arb_capital_bound_frac", "arb_early_share", "conv_kelly", "conv_take_half_at", "conv_depth_frac",

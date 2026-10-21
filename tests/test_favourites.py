@@ -95,3 +95,9 @@ def test_a_stop_never_sells_far_under_the_fair_value():
     assert fav.exit_intent(h, 0.82, Quote("d", "m1", 0.55, 0.80, None), CFG) is None
     stop = fav.exit_intent(h, 0.82, Quote("d", "m1", 0.81, 0.83, None), CFG)
     assert (stop.reason, stop.limit) == ("fav-stop", pytest.approx(0.805))  # down to fair - FAV_MIN_EDGE at most
+
+
+def test_live80_stakes_stay_at_2_percent_of_40k():
+    p = fav.pick(race(), fv(), QUOTES, replace(CFG, stage="live80"))
+    b = book("d", asks=[(0.91, 600), (0.93, 4000), (0.935, 4000)])
+    assert fav.entry_intent(p, b, replace(CFG, stage="live80")).qty == 860  # 800, not 2% of 80,000

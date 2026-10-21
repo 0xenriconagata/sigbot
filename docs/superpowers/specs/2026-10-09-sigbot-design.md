@@ -96,6 +96,8 @@ resting-quote question.
 - **Amended 2026-10-15 (Plan 2d):** baskets may use `ARB_CAP_FRAC` 0.60 of the deploy cap (was 0.30, full after one
   day of practice). Before reading a candidate's books the engine asks the risk limits for room
   (`RiskManager.room`): two baskets at their race cap had taken every book read for days.
+- **Amended 2026-10-20 (Plan 2e):** baskets get the deploy cap the favourites' cap leaves (`Settings.arb_cap`;
+  `ARB_CAP_FRAC` is now 1.0, only a ceiling): 24,000 at 40,000, 6,000 in live10, 64,000 in live80.
 
 ### 3.2 Fair value (short holds)
 > **Amended 2026-10-15 (Plan 2d): off by default** (`STRATEGIES=arb,fav`). The practice review found that the gaps
@@ -154,6 +156,9 @@ race).
   sources (one: half the stake). `FAV_STAKE_FRAC` (2%) of the deploy cap per race, at most half of each book level
   within the bar; one entry per race; best expected return first; after the baskets in every cycle.
 - **Limits:** favourites ≤ `FAV_CAP_FRAC` (40%) of the cap; the net-direction cap applies (`NET_CAP_FRAC` 0.10).
+  **Amended 2026-10-20 (Plan 2e):** favourites are sized from min(deploy cap, `FAV_SIZING_CAP` 40,000), so their cap
+  (16,000) and stakes (800 a race) never grow past what practice tested; their cap is 0 when `STRATEGIES` leaves them
+  out, and baskets get that room.
 - **Exits:** sell everything when the tournament bids at least the fair value (above cost), or when the fair value
   falls under `FAV_EXIT_FAIR` (0.85), then never for less than fair − `FAV_MIN_EDGE` (with no bid that high,
   hold: by the reference holding is worth more). At the usual bias the tournament bids a few points under the
@@ -164,7 +169,8 @@ race).
   candidate whose books held nothing to buy is not read again for 5 minutes while its quotes stand.
 - **Never:** chamber races, or states on `FAV_SKIP_STATES` (AK, AZ, CA, GA, LA, ME, NV, OR, WA: slow counts,
   ranked-choice tabulation and runoffs), until the organisers confirm how unresolved markets close out (§3.3).
-- **Gates:** live10 counts favourites only once sold or settled; live P&L marks them at their bid.
+- **Gates:** live10 counts held favourites at their last bid (Plan 2e; before, only once sold or settled), and only
+  the strategies `STRATEGIES` lists; live P&L marks them at their bid.
 
 ### 3.4 Deliberately not doing (and what would change the decision)
 - **Resting market-making quotes.** Against: fill rates cannot be simulated honestly, a resting quote carries news
@@ -193,7 +199,8 @@ condition for `live40`: of the gaps that closed, the tournament's price did at l
 
 Limits are always enforced in code (`risk.py`) and override the strategies:
 - Cash ≥ 20,000.
-- Per race ≤ 8% of the cap; baskets ≤ 60% of it; favourites ≤ 40% of it (Plan 2d).
+- Per race ≤ 8% of the cap; favourites ≤ 40% of it, the cap counted at most 40,000; baskets ≤ what the favourites'
+  cap leaves (Plans 2d, 2e).
 - |Democrat-direction − Republican-direction cost| ≤ 10% of the cap (was 25%; 0 from 16:00 ET Nov 3).
 - Daily loss stop at 3%: equity is marked at the mid (at cost when the book is wider than 0.10, so spread noise alone
   cannot trip it) against a baseline taken at 00:00 UTC and saved in the store, so a restart cannot reset it.

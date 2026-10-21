@@ -6,9 +6,10 @@ fair-value trade waiting for the price to come back lost on every stop. The fina
 market settles: when the reference is right, a favourite bought under its fair value is paid the gap at settlement.
 
 Entry: a side whose fair value is at least FAV_MIN_FAIR and whose ask sits at least FAV_MIN_EDGE + the fair value's
-uncertainty under it; the best expected return per race; FAV_STAKE_FRAC of the deploy cap (half when only one
-source backs the fair value), taking at most FAV_DEPTH_FRAC of each book level up to the bar. Never a chamber race,
-never a state on FAV_SKIP_STATES (slow counts and runoffs: the race may be unresolved when the tournament ends).
+uncertainty under it; the best expected return per race; FAV_STAKE_FRAC of the deploy cap, counted at most
+FAV_SIZING_CAP (half when only one source backs the fair value), taking at most FAV_DEPTH_FRAC of each book level up
+to the bar. Never a chamber race, never a state on FAV_SKIP_STATES (slow counts and runoffs: the race may be
+unresolved when the tournament ends).
 A gap over MAX_GAP is not bought: the engine alerts instead (a swapped mapping row looks like a huge bargain).
 Exits, checked every cycle:
   - the gap paid now: sell everything once the tournament bids at least the fair value (and above the cost);
@@ -81,7 +82,7 @@ def entry_intent(p: Pick, book: Book, cfg: Settings) -> Optional[Intent]:
     limit = tick_down(p.fair - p.required)
     if limit < TICK:
         return None
-    stake = cfg.deploy_cap * cfg.fav_stake_frac / (2 if p.single_source else 1)
+    stake = cfg.fav_base * cfg.fav_stake_frac / (2 if p.single_source else 1)
     qty, _ = walk(book.ladder(p.side, "buy"), limit, int(stake / limit), buy=True, depth_frac=cfg.fav_depth_frac)
     if qty < cfg.min_order_qty:
         return None

@@ -99,7 +99,7 @@ def test_a_dash_port_that_is_not_a_number_never_stops_the_trader():
 
 def test_strategies_and_new_defaults():
     s = load_settings(BASE)
-    assert s.enabled == {"arb", "fav"} and s.arb_cap_frac == 0.60 and s.net_cap_frac == 0.10
+    assert s.enabled == {"arb", "fav"} and s.arb_cap_frac == 1.0 and s.net_cap_frac == 0.10
     assert (s.fav_cap_frac, s.fav_min_fair, s.fav_min_edge, s.fav_exit_fair, s.fav_stake_frac, s.fav_depth_frac) \
         == (0.40, 0.90, 0.015, 0.85, 0.02, 0.5)
     assert s.fav_skipped == {"AK", "AZ", "CA", "GA", "LA", "ME", "NV", "OR", "WA"}
@@ -113,3 +113,21 @@ def test_strategies_and_new_defaults():
 def test_bad_strategy_settings_are_refused(name, value):
     with pytest.raises(ConfigError, match=name):
         load_settings({**BASE, name: value})
+
+
+@pytest.mark.parametrize("stage, arb, fav, base", [
+    ("paper", 24_000, 16_000, 40_000), ("live10", 6_000, 4_000, 10_000),
+    ("live40", 24_000, 16_000, 40_000), ("live80", 64_000, 16_000, 40_000)])
+def test_baskets_get_what_the_favourites_cap_leaves(stage, arb, fav, base):
+    s = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "STAGE": stage})
+    assert (s.arb_cap, s.fav_cap, s.fav_base) == (arb, fav, base)
+
+
+def test_switched_off_favourites_leave_their_room_to_baskets():
+    s = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "STAGE": "live80", "STRATEGIES": "arb"})
+    assert (s.fav_cap, s.arb_cap) == (0, 80_000)
+
+
+def test_fav_sizing_cap_must_be_positive():
+    with pytest.raises(ConfigError, match="FAV_SIZING_CAP"):
+        load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "FAV_SIZING_CAP": "0"})

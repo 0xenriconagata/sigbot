@@ -290,3 +290,16 @@ def test_the_net_cap_shrinks_a_favourite():
     assert out[0].qty == 421  # 400 more on D at 0.95
     out, _ = rm.approve([Intent("fav", "S-TX", "d", "no", "buy", 1000, 0.95, "fav-entry")], state())
     assert out[0].qty == 1000  # NO on the Democrat is an R bet: it reduces the net
+
+
+def test_live80_baskets_get_64k_and_favourites_stay_at_16k():
+    cfg = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "STAGE": "live80",
+                         "KILL_FILE": "does-not-exist.KILL"})  # defaults: arb,fav
+    led = ledger()
+    for n in range(10):  # 60,000 in baskets, 6,000 a race (the race cap is 6,400)
+        led.apply(Fill(0, "paper", "arb", f"S-A{n}", f"a{n}", "no", "buy", 12_000, 0.5, "arb-entry"))
+    rm = RiskManager(cfg, led, PARTY)
+    assert rm.room("arb", "S-NEW", 100_000.0) == pytest.approx(4_000)  # 64,000 - 60,000
+    for n in range(20):  # 16,000 in favourites
+        led.apply(Fill(0, "paper", "fav", f"S-F{n}", f"f{n}", "yes", "buy", 1000, 0.8, "fav-entry"))
+    assert rm.room("fav", "S-NEW", 100_000.0, "d", "yes") <= 0

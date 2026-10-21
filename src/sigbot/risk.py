@@ -3,8 +3,8 @@
 Exits always pass: they only reduce risk. Entries are taken in the order given and shrunk to fit:
   - nothing new while paused / stopped / the KILL file exists, or after the daily loss stop;
   - cash never drops below CASH_FLOOR;
-  - total open cost ≤ the stage's deploy cap; per race ≤ RACE_CAP_FRAC of it; baskets ≤ ARB_CAP_FRAC of it;
-    favourites ≤ FAV_CAP_FRAC of it;
+  - total open cost ≤ the stage's deploy cap; per race ≤ RACE_CAP_FRAC of it; favourites ≤ Settings.fav_cap
+    (FAV_CAP_FRAC of the cap, at most of FAV_SIZING_CAP); baskets ≤ Settings.arb_cap (what the favourites leave);
   - |Democrat-direction minus Republican-direction cost| ≤ NET_CAP_FRAC of it (one national bet);
   - a basket's legs are scaled together, and anything under MIN_ORDER_QTY is dropped.
 `room` gives the same answer for one candidate, so the engine can skip a race already at its caps before it spends
@@ -70,9 +70,9 @@ class RiskManager:
     def _room(self, w: _AtWork, strategy: str, race: str, d: int) -> float:
         cfg, cap = self.cfg, self.cfg.deploy_cap
         room = min(w.spendable, cap - w.total, cap * cfg.race_cap_frac - w.by_race[race])
-        share = {"arb": cfg.arb_cap_frac, "fav": cfg.fav_cap_frac}.get(strategy)
-        if share is not None:
-            room = min(room, cap * share - w.by_strategy[strategy])
+        limit = {"arb": cfg.arb_cap, "fav": cfg.fav_cap}.get(strategy)
+        if limit is not None:
+            room = min(room, limit - w.by_strategy[strategy])
         if d:
             room = min(room, cap * cfg.net_cap_frac - d * w.net)
         return room
