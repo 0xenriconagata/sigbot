@@ -55,7 +55,7 @@
    - `sigbot report`'s last line now names what it counts.
    - The breakdown lines above it still show every strategy.
 5. **Favourites are sized from `fav_base = min(deploy cap, FAV_SIZING_CAP)`**, with `FAV_SIZING_CAP` 40,000. Their cap (`fav_base × FAV_CAP_FRAC`) and stakes (`fav_base × FAV_STAKE_FRAC`) never grow past what practice tested: 16,000 in all and 800 a race. More favourites would mean more correlated election-night risk.
-6. **Baskets get the deploy cap minus the favourites' cap:** `arb_cap = min(deploy cap × ARB_CAP_FRAC, deploy cap − fav_cap)`, with the `ARB_CAP_FRAC` default raised to 1.0 so it only acts as a ceiling.
+6. **Baskets get the deploy cap minus the favourites' cap** (0 when `fav` is not in `STRATEGIES`, so switching favourites off frees their room for baskets): `arb_cap = min(deploy cap × ARB_CAP_FRAC, deploy cap − fav_cap)`, with the `ARB_CAP_FRAC` default raised to 1.0 so it only acts as a ceiling.
 
    | Stage | Basket cap | Favourite cap | Note |
    |---|---|---|---|
@@ -87,11 +87,12 @@
 
 ## Global Constraints
 
+- Start from main at 3d63124 or later (546 tests: the audit fixes are in).
 - Never read, print or create `.env`. Owner steps say what to change in it by name only.
 - Line length ≤ 120. Comments say why, not what.
 - Commits: author `Enrico <272101949+0xenriconagata@users.noreply.github.com>`.
 - Never push or merge without the owner's say-so.
-- Run tests with `.venv/Scripts/python -m pytest -q` from `sigbot/`. Every task ends green, starting from 545 passing tests.
+- Run tests with `.venv/Scripts/python -m pytest -q` from `sigbot/`. Every task ends green.
 - Paper behaviour must not change: practice keeps running on the server while this is built.
 
 ## Review Focus
@@ -173,7 +174,7 @@ Expected: FAIL (ImportError on `settlement_value`; the status text lacks "at sel
 - [ ] **Step 4: Run the whole suite**
 
 Run: `.venv/Scripts/python -m pytest -q`
-Expected: all pass (548).
+Expected: all pass (549).
 
 - [ ] **Step 5: Commit**
 
@@ -246,7 +247,10 @@ Uncontested simulated P&L of arb, fav (open positions at the bid; what the live1
 - [ ] **Step 2: Run them to see them fail**
 
 Run: `.venv/Scripts/python -m pytest -q tests/test_gate.py tests/test_cli.py`
-Expected: the three new tests and the report line FAIL. The old gate tests still pass, because the helper's fav round trip still nets +40 under the old formula.
+Expected:
+- FAIL: the switched-off-strategy test (the old formula still counts conv's −50), the "+20" check of the open-favourite test, and the report line.
+- PASS already: the contested-favourite test and the first check of the open-favourite test (the old formula ignores open positions, so they read +40). They guard the new code.
+- The old gate tests still pass: the helper's fav round trip still nets +40.
 
 - [ ] **Step 3: Implement**
 
@@ -289,7 +293,7 @@ git commit -m "fix: the live10 gate counts the strategies that trade, with open 
   - `arb_cap_frac: float = 1.0`
   - properties:
     - `fav_base -> float`: `min(deploy_cap, fav_sizing_cap)`
-    - `fav_cap -> float`: `fav_base * fav_cap_frac`
+    - `fav_cap -> float`: `fav_base * fav_cap_frac`, or 0 when `"fav"` is not in `enabled`
     - `arb_cap -> float`: `min(deploy_cap * arb_cap_frac, deploy_cap - fav_cap)`
 - `risk._room` uses `cfg.arb_cap` / `cfg.fav_cap` in place of `cap * share`.
 - `favourites.entry_intent`'s stake uses `cfg.fav_base * cfg.fav_stake_frac`.
@@ -305,6 +309,11 @@ In `tests/test_config.py`, the default-values assertion changes `s.arb_cap_frac 
 def test_baskets_get_what_the_favourites_cap_leaves(stage, arb, fav, base):
     s = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "STAGE": stage})
     assert (s.arb_cap, s.fav_cap, s.fav_base) == (arb, fav, base)
+
+
+def test_switched_off_favourites_leave_their_room_to_baskets():
+    s = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "STAGE": "live80", "STRATEGIES": "arb"})
+    assert (s.fav_cap, s.arb_cap) == (0, 80_000)
 
 
 def test_fav_sizing_cap_must_be_positive():
@@ -397,7 +406,7 @@ def test_live80_opens_after_two_clean_days_of_live40_with_no_date_limit(tmp_path
     assert g.ok and "no error events in the last 2 days" in g.text()
 ```
 
-- Update `test_an_error_older_than_the_last_three_days_no_longer_closes_the_gate` to the live80 window (2 days), and rename it to `..._last_two_days_...`.
+- Delete `test_an_error_older_than_the_last_three_days_no_longer_closes_the_gate`: `test_only_a_recent_error_closes_the_live40_gate` covers it.
 - Change every `cli.open_stage(..., store, {}, None)` call to `cli.open_stage(..., store)`.
 
 In `tests/test_dash_views.py`, replace `test_the_live40_gate_leaves_the_gap_study_to_sigbot_gate` with a test that the dashboard's live40 checks equal `gate.check`'s, item for item, and that `open` is a bool.
