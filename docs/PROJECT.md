@@ -66,9 +66,9 @@ Server: `root@<server IP>` (Ubuntu 24.04, DigitalOcean). Code in `/opt/sigbot`, 
 | 1 | now | owner | Ask the organisers how markets still unresolved at noon ET Nov 4 are closed out | the answer is in this file |
 | 2 | Oct 21–22 | owner | Go live10 (steps above) | Telegram says `LIVE stage=live10`; first live fills booked |
 | 3 | ~Oct 23 | owner | live40 if `sigbot gate` is OPEN | |
-| 4 | Oct 22–24 | Claude | Turnover study on the recorded feed: recycling favourites; resting bids at the bar (review §5.2) | go/no-go with expected P&L after costs |
+| 4 | done Oct 21 | Claude | Turnover study ([`reviews/2026-10-21-turnover-study.md`](reviews/2026-10-21-turnover-study.md)): **no-go**, about +150 to +250 over the remaining days | — |
 | 5 | ~Oct 25 | owner | live80 if `sigbot gate` is OPEN | |
-| 6 | Oct 25–28 | Claude | Plan 4, only if step 4 says go: write, build, review, practice-test | merged and deployed |
+| 6 | — | — | Plan 4: not built (step 4 said no-go; the lever is the favourites' size, see the optional row) | — |
 | 7 | Oct 27–Nov 1 | Claude | Plan 3, election night: flatten favourites under 0.90 from Nov 3 21:00 UTC, net direction 0, near-certain buys on the feed, `/called`, stop and cancel at 16:55 UTC Nov 4 | dry-run against the recorded feed passes |
 | 8 | Nov 3–4 | both | Watch election night; `/stop` if anything looks wrong | |
 | 9 | after Nov 4 | owner | Final report; delete the droplet; decide on publishing the repo | |
@@ -90,7 +90,7 @@ Server: `root@<server IP>` (Ubuntu 24.04, DigitalOcean). Code in `/opt/sigbot`, 
 |---|---|
 | `README.md` | Setup, server install, going live, feed, dashboard, Telegram |
 | `docs/PROJECT.md` | This guide |
-| `docs/reviews/` | Dated reviews with their data (2026-10-21: strategy review before going live) |
+| `docs/reviews/` | Dated reviews with their data (2026-10-21: strategy review before going live; turnover study) |
 | `docs/superpowers/specs/2026-10-09-sigbot-design.md` | The design spec: goal, facts, strategies, risk, stages (amended per plan) |
 | `docs/superpowers/specs/2026-10-12-sigbot-dashboard-design.md` | The dashboard spec |
 | `docs/superpowers/plans/*.md` | One plan per change, each with a `-ledger.md` decision record (rulings, reviews, deferred minors) |
