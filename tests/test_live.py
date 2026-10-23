@@ -248,3 +248,10 @@ def test_a_fills_report_behind_the_placement_reply_books_nothing_twice(live):
     api.fills["o1"] = OrderFills("o1", 180, 0.585)  # caught up: the reconciliation reads it again
     assert [f.qty for f in ex.recheck("d", 0.0)] == [80] and ledger.of("conv")[0].qty == 180
     assert ex.recheck("d", 0.0) == []
+
+
+def test_a_fill_complete_at_placement_is_not_booked_again_by_a_recheck(live):
+    ex, api, ledger, now = live
+    ex.execute([entry()], {})  # filled whole when placed: the order is closed at once
+    api.fills["o0"] = OrderFills("o0", 300, 0.585)  # the lifetime report agrees with the placement reply
+    assert ex.recheck("d", 0.0) == [] and ledger.of("conv")[0].qty == 300

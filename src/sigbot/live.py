@@ -166,8 +166,10 @@ class LiveExecutor:
                 self._problem(f"{i.race}: fill of order {r.order_id} not booked ({e})")
                 return []
             fills.append(f)
+        # on record for a closed order too: a recheck books only what traded beyond it
+        o.booked_qty, o.booked_notional = r.quantity_traded, r.total_cost
         if r.open and r.order_id is not None:
-            o.state, o.booked_qty, o.booked_notional = "open", r.quantity_traded, r.total_cost
+            o.state = "open"
             self._keep(o)
             return fills
         self._done(o)
