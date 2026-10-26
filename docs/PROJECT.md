@@ -11,7 +11,11 @@ which document holds what. Keep it current: update "Where we are" and "Next step
 - **Results:** worth 100,818 at settlement (+818); the gate for the first live stage (live40) OPEN (+769).
 - **Review:** [`reviews/2026-10-21-strategy-review.md`](reviews/2026-10-21-strategy-review.md). The current plan is
   sound but small: about +2,000–2,500 by the end, roughly the top 15–20%; the top 5% needs about +15,000.
-- **Tournament end:** 2026-11-04 12:00 ET = 17:00 UTC.
+- **Tournament end:** trading closes 2026-11-04 12:00 ET = 17:00 UTC (the site's timer agrees). Final standings are
+  locked only after every market has settled ([settlement docs](https://sig.thesuper.market/docs/settlement-and-payouts)):
+  positions still open at the close are paid 1 or 0 later, a cancelled or N/A market refunds the cost, chamber races
+  and runoffs are settled by administrators once official. So the value at settlement is what counts, not the
+  leaderboard's market mark.
 
 ## How it makes money
 
@@ -63,16 +67,16 @@ Server: `root@<server IP>` (Ubuntu 24.04, DigitalOcean). Code in `/opt/sigbot`, 
 
 | # | When | Who | What | Done when |
 |---|---|---|---|---|
-| 1 | now | owner | Ask the organisers how markets still unresolved at noon ET Nov 4 are closed out | the answer is in this file |
+| 1 | done Oct 26 | owner | How markets unresolved at the close are handled: they settle later and count (see Tournament end) | — |
 | 2 | Oct 21–22 | owner | Go live40 (steps above; live10 was dropped on Oct 21) | Telegram says `LIVE stage=live40`; first live fills booked |
 | 3 | ~Oct 24 | owner | live80 if `sigbot gate` is OPEN | |
 | 4 | done Oct 21 | Claude | Turnover study ([`reviews/2026-10-21-turnover-study.md`](reviews/2026-10-21-turnover-study.md)): **no-go**, about +150 to +250 over the remaining days | — |
 | 5 | ~Oct 25 | owner | live100 (the whole balance) if `sigbot gate` is OPEN | |
 | 6 | — | — | Plan 4: not built (step 4 said no-go; the lever is the favourites' size, see the optional row) | — |
-| 7 | Oct 27–Nov 1 | Claude | Plan 3, election night: flatten favourites under 0.90 from Nov 3 21:00 UTC, net direction 0, near-certain buys on the feed, `/called`, stop and cancel at 16:55 UTC Nov 4 | dry-run against the recorded feed passes |
+| 7 | Oct 27–Nov 1 | Claude | Plan 3, election night: hold baskets and favourites to settlement (no flattening needed: settlement counts), near-certain buys on the feed, `/called`, stop and cancel at 16:55 UTC Nov 4 | dry-run against the recorded feed passes |
 | 8 | Nov 3–4 | both | Watch election night; `/stop` if anything looks wrong | |
 | 9 | after Nov 4 | owner | Final report; delete the droplet; decide on publishing the repo | |
-| — | optional | owner | Larger favourites in live80 (`FAV_SIZING_CAP=60000`), once live fills are proven | |
+| — | Oct 26 | owner | Larger favourites: `FAV_SIZING_CAP=60000` (cap 24k, stake 1,200) and `ARB_EARLY_SHARE=0.75` in `.env`; the extra favourites fill only as basket exits free cash | `/status` shows favourites cost above 16k |
 
 ## Backlog (known small issues, none blocks going live)
 
