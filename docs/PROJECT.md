@@ -3,14 +3,17 @@
 Start here. One page for where the project stands, where each rule lives, how to run it, what comes next, and
 which document holds what. Keep it current: update "Where we are" and "Next steps" whenever something ships.
 
-## Where we are (2026-10-21)
+## Where we are (2026-10-27)
 
-- **Running:** practice mode (`STAGE=paper`) on the server since 2026-10-12, code at `main` c38880b (523 tests).
-- **Strategies:** baskets and favourites, both held to settlement. The fair-value short holds were removed on
-  2026-10-21; the 5 practice positions they left are held to settlement.
-- **Results:** worth 100,818 at settlement (+818); the gate for the first live stage (live40) OPEN (+769).
-- **Review:** [`reviews/2026-10-21-strategy-review.md`](reviews/2026-10-21-strategy-review.md). The current plan is
-  sound but small: about +2,000–2,500 by the end, roughly the top 15–20%; the top 5% needs about +15,000.
+- **Running:** live100 (the whole balance) on the server since 2026-10-26 03:16 UTC, after live40 (Oct 21) and
+  live80 (Oct 23); code at `main` 99f82c3 (525 tests). `.env`: `ARB_EARLY_SHARE=0.75`, `FAV_SIZING_CAP=60000`.
+- **Strategies:** baskets and favourites, both held to settlement.
+- **Results:** +3,548 at settlement (realized +882, 17 baskets 77.3k locked +1,474, 39 favourites 16.4k expected
+  +1,192); 0 errors since going live. Leaderboard rank 575 / 1,795 at +1,433 (it marks at market).
+- **Review:** [`reviews/2026-10-27-live100-review.md`](reviews/2026-10-27-live100-review.md). Fully deployed, so
+  the value now moves only by recycling (+41 a day). Next levers: `RACE_CAP_FRAC=0.16` (the best baskets sit at
+  the 8% race cap while cash idles), favourite top-ups (code), and election night (Plan 3, section 4 of the
+  review): about +4,700 to +6,300 at settlement in all, around the top 20%.
 - **Tournament end:** trading closes 2026-11-04 12:00 ET = 17:00 UTC (the site's timer agrees). Final standings are
   locked only after every market has settled ([settlement docs](https://sig.thesuper.market/docs/settlement-and-payouts)):
   positions still open at the close are paid 1 or 0 later, a cancelled or N/A market refunds the cost, chamber races
@@ -68,15 +71,15 @@ Server: `root@<server IP>` (Ubuntu 24.04, DigitalOcean). Code in `/opt/sigbot`, 
 | # | When | Who | What | Done when |
 |---|---|---|---|---|
 | 1 | done Oct 26 | owner | How markets unresolved at the close are handled: they settle later and count (see Tournament end) | — |
-| 2 | Oct 21–22 | owner | Go live40 (steps above; live10 was dropped on Oct 21) | Telegram says `LIVE stage=live40`; first live fills booked |
-| 3 | ~Oct 24 | owner | live80 if `sigbot gate` is OPEN | |
-| 4 | done Oct 21 | Claude | Turnover study ([`reviews/2026-10-21-turnover-study.md`](reviews/2026-10-21-turnover-study.md)): **no-go**, about +150 to +250 over the remaining days | — |
-| 5 | ~Oct 25 | owner | live100 (the whole balance) if `sigbot gate` is OPEN | |
-| 6 | — | — | Plan 4: not built (step 4 said no-go; the lever is the favourites' size, see the optional row) | — |
-| 7 | Oct 27–Nov 1 | Claude | Plan 3, election night: hold baskets and favourites to settlement (no flattening needed: settlement counts), near-certain buys on the feed, `/called`, stop and cancel at 16:55 UTC Nov 4 | dry-run against the recorded feed passes |
-| 8 | Nov 3–4 | both | Watch election night; `/stop` if anything looks wrong | |
-| 9 | after Nov 4 | owner | Final report; delete the droplet; decide on publishing the repo | |
-| — | Oct 26 | owner | Larger favourites: `FAV_SIZING_CAP=60000` (cap 24k, stake 1,200) and `ARB_EARLY_SHARE=0.75` in `.env`; the extra favourites fill only as basket exits free cash | `/status` shows favourites cost above 16k |
+| 2 | done Oct 21–26 | owner | live40 → live80 → live100 | `LIVE stage=live100` since Oct 26 03:16 UTC |
+| 3 | done Oct 21 | Claude | Turnover study ([`reviews/2026-10-21-turnover-study.md`](reviews/2026-10-21-turnover-study.md)): **no-go**; Plan 4 not built | — |
+| 4 | Oct 28 | owner | `RACE_CAP_FRAC=0.16` and `FAV_SKIP_STATES=` (empty) in `.env`, restart (live100 review, section 3) | G-RI, S-MT, S-NE baskets grow past 8,000 |
+| 5 | Oct 28–30 | Claude | Plan 3 code: favourite top-ups, `FAV_MAX_GAP`, `FAV_EXIT_UNDER_FAIR` (live100 review, section 4) | tests pass, deployed |
+| 6 | Nov 1–2 | both | Rehearsal: `sigbot verify-map`; the night profile checked with `sigbot check`; KILL cron at 16:55 UTC Nov 4 | |
+| 7 | Nov 2 ~12:00 UTC | owner | `CASH_FLOOR=15000` (the night's reserve) | cash climbs as exits free it |
+| 8 | Nov 3 ~22:00 UTC | owner | Switch `.env` to the night profile (table in the review), restart | `/status` shows the 5-second cycle |
+| 9 | Nov 3–4 | both | Watch election night; `/stop` at 16:55 UTC Nov 4 (or earlier if anything looks wrong) | |
+| 10 | after Nov 4 | owner | Final report; delete the droplet; decide on publishing the repo | |
 
 ## Backlog (known small issues, none blocks going live)
 
@@ -94,7 +97,7 @@ Server: `root@<server IP>` (Ubuntu 24.04, DigitalOcean). Code in `/opt/sigbot`, 
 |---|---|
 | `README.md` | Setup, server install, going live, feed, dashboard, Telegram |
 | `docs/PROJECT.md` | This guide |
-| `docs/reviews/` | Dated reviews with their data (2026-10-21: strategy review before going live; turnover study) |
+| `docs/reviews/` | Dated reviews with their data (Oct 21: strategy review, turnover study; Oct 23, 26, 27: live40, live80, live100 reviews) |
 | `docs/superpowers/specs/2026-10-09-sigbot-design.md` | The design spec: goal, facts, strategies, risk, stages (amended per plan) |
 | `docs/superpowers/specs/2026-10-12-sigbot-dashboard-design.md` | The dashboard spec |
 | `docs/superpowers/plans/*.md` | One plan per change, each with a `-ledger.md` decision record (rulings, reviews, deferred minors) |
