@@ -69,6 +69,13 @@ def test_the_entry_buys_the_stake_up_to_the_bar_and_half_with_one_source():
     assert one.single_source and fav.entry_intent(one, b, CFG).qty == 430  # one source: half the stake
 
 
+def test_a_top_up_buys_only_what_the_stake_still_leaves():
+    p = fav.pick(race(), fv(), QUOTES, CFG)
+    b = book("d", asks=[(0.91, 600), (0.93, 4000)])
+    assert fav.entry_intent(p, b, CFG, held_cost=600).qty == 215  # 200 left of the 800 stake, at the 0.93 bar
+    assert fav.entry_intent(p, b, CFG, held_cost=790) is None  # 10 left: under the 25-share minimum
+
+
 def test_a_thin_book_buys_nothing():
     p = fav.pick(race(), fv(), QUOTES, CFG)
     assert fav.entry_intent(p, book("d", asks=[(0.91, 40)]), CFG) is None  # half of 40 is under the 25 minimum
@@ -80,6 +87,15 @@ def test_exits_take_the_fair_value_or_follow_the_reference_down():
     assert (paid.strategy, paid.reason, paid.action, paid.qty, paid.limit) == ("fav", "fav-exit", "sell", 860, 0.95)
     stop = fav.exit_intent(h, 0.84, Quote("d", "m1", 0.88, 0.89, None), CFG)
     assert (stop.reason, stop.qty, stop.limit) == ("fav-stop", 860, pytest.approx(0.87))
+
+
+def test_an_exit_may_give_up_a_little_under_fair_when_asked():
+    h = holding()
+    q = Quote("d", "m1", 0.985, 0.99, None)
+    assert fav.exit_intent(h, 0.995, q, CFG) is None  # by default only the fair value itself is taken
+    night = fav.exit_intent(h, 0.995, q, replace(CFG, fav_exit_under_fair=0.01))
+    assert (night.reason, night.qty, night.limit) == ("fav-exit", 860, 0.985)
+    assert fav.exit_intent(h, 0.995, Quote("d", "m1", 0.98, 0.99, None), replace(CFG, fav_exit_under_fair=0.01)) is None
 
 
 def test_no_price_stop_and_nothing_without_a_fair_value():

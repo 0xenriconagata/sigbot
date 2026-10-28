@@ -152,6 +152,15 @@ Real money reacts to results within seconds; student orders and stale quotes don
   out at the deadline (the API has end-settlement endpoints that imply a VWAP close-out for some tournament types);
   until confirmed, hold no late-night positions in races likely to be uncalled at noon.
 
+> **Amended 2026-10-27 (Plan 3, live100 review §4).** Settlement counts (settlement docs, Oct 26), so nothing is
+> flattened before the count and no `/called` command is built: Kalshi and Polymarket are the reference and react
+> within seconds. The favourites strategy is the night's sniper, run on a settings profile
+> (`deploy/election-night.env.example`: fair ≥ 0.97, 4% stakes sized from the whole balance, a 5-second cycle,
+> `FAV_MAX_GAP` 0.35, `FAV_EXIT_UNDER_FAIR` 0.01, net cap 0.20, loss stop 5%), with a cash reserve built by
+> `CASH_FLOOR=15000` from Nov 2. A race already held as a favourite is topped up to the stake on the side held;
+> basket races get no favourite. The feed stays a recorder (no realtime client inside the bot). Stop: `/stop` at
+> 16:55 UTC Nov 4, a KILL-file cron as backstop.
+
 ### 3.5 Favourites held to settlement (Plan 2d)
 The final rank is the balance after every market settles, so the favourite–longshot gap is paid at settlement when
 the reference is right. Expected on the review's data: about +7% on the capital used, with an 8–12% chance of a

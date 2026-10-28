@@ -9,10 +9,12 @@ Entry: a side whose fair value is at least FAV_MIN_FAIR and whose ask sits at le
 uncertainty under it; the best expected return per race; FAV_STAKE_FRAC of the deploy cap, counted at most
 FAV_SIZING_CAP (half when only one source backs the fair value), taking at most FAV_DEPTH_FRAC of each book level up
 to the bar. Never a chamber race, never a state on FAV_SKIP_STATES (slow counts and runoffs: the race may be
-unresolved when the tournament ends).
-A gap over MAX_GAP is not bought: the engine alerts instead (a swapped mapping row looks like a huge bargain).
+unresolved when the tournament ends). A race already held as a favourite is topped up to the stake (Plan 3: the
+stake grows on election night).
+A gap over FAV_MAX_GAP is not bought: the engine alerts instead (a swapped mapping row looks like a huge bargain).
 Exits, checked every cycle:
-  - the gap paid now: sell everything once the tournament bids at least the fair value (and above the cost);
+  - the gap paid now: sell everything once the tournament bids at least the fair value less FAV_EXIT_UNDER_FAIR
+    (0 by default; and above the cost);
   - the reference changed its mind: sell everything once the fair value falls under FAV_EXIT_FAIR, but never more
     than FAV_MIN_EDGE under that fair value (below it, holding is worth more by the reference: a pulled book must
     not turn the stop into a dump).
@@ -32,7 +34,6 @@ from ..sig.models import Book, Quote
 from .book import TICK, tick_down, walk
 
 STOP_SLIP = 0.01  # a stop sells at most this far under the best bid now
-MAX_GAP = 0.20  # a wider gap is far more likely a mapping mistake than a bargain (practice's widest: 0.118)
 
 
 @dataclass(frozen=True)
@@ -77,12 +78,12 @@ def pick(race: Race, fv: FairValue, quotes: Mapping[str, Quote], cfg: Settings) 
     return best
 
 
-def entry_intent(p: Pick, book: Book, cfg: Settings) -> Optional[Intent]:
-    """Buy up to the stake, never above fair − required."""
+def entry_intent(p: Pick, book: Book, cfg: Settings, held_cost: float = 0.0) -> Optional[Intent]:
+    """Buy up to the stake (less what the race's favourite already cost), never above fair − required."""
     limit = tick_down(p.fair - p.required)
     if limit < TICK:
         return None
-    stake = cfg.fav_base * cfg.fav_stake_frac / (2 if p.single_source else 1)
+    stake = cfg.fav_base * cfg.fav_stake_frac / (2 if p.single_source else 1) - held_cost
     qty, _ = walk(book.ladder(p.side, "buy"), limit, int(stake / limit), buy=True, depth_frac=cfg.fav_depth_frac)
     if qty < cfg.min_order_qty:
         return None
@@ -103,6 +104,6 @@ def exit_intent(h: Holding, fair: Optional[float], quote: Optional[Quote], cfg: 
             return None  # no bid near the fair value: hold (no order, so no book read every cycle)
         return Intent("fav", h.race, h.exchange_id, h.side, "sell", qty,
                       max(TICK, floor, tick_down(x - STOP_SLIP)), "fav-stop")
-    if x >= fair - 1e-9 and x > h.avg + 1e-9:
+    if x >= fair - cfg.fav_exit_under_fair - 1e-9 and x > h.avg + 1e-9:
         return Intent("fav", h.race, h.exchange_id, h.side, "sell", qty, x, "fav-exit")
     return None

@@ -96,6 +96,12 @@ class Settings:
     fav_stake_frac: float = 0.02
     fav_depth_frac: float = 0.5
     fav_skip_states: str = "AK,AZ,CA,GA,LA,ME,NV,OR,WA"
+    # a side more than FAV_MAX_GAP under its fair value is not bought (a swapped mapping row looks like a bargain;
+    # practice's widest real gap was 0.118). Election night: 0.35 once `sigbot verify-map` is clean
+    fav_max_gap: float = 0.20
+    # a favourite is sold once the bid reaches fair - FAV_EXIT_UNDER_FAIR (and its cost). Election night: 0.01 gives
+    # up at most a point on a called race to buy the next one 3+ points under fair
+    fav_exit_under_fair: float = 0.0
     # reference prices (Kalshi, Polymarket)
     ref_max_spread: float = 0.04
     ref_max_other: float = 0.05
@@ -143,8 +149,8 @@ def load_settings(env: Optional[Mapping[str, str]] = None, env_file: str = ".env
     kwargs = {}
     for f in fields(Settings):
         raw = values.get(f.name.upper())
-        if raw is None or raw == "":
-            continue
+        if raw is None or (raw == "" and f.name != "fav_skip_states"):  # an empty value keeps the default...
+            continue  # ...except FAV_SKIP_STATES=, which means no state is skipped
         default = f.default
         try:
             if default is MISSING or isinstance(default, str):
@@ -182,7 +188,7 @@ def _validate(s: Settings) -> None:
     fractions = ("race_cap_frac", "arb_cap_frac", "net_cap_frac", "daily_loss_frac", "arb_depth_frac",
                  "arb_capital_bound_frac", "arb_early_share", "ref_max_spread", "ref_max_other", "ref_max_disagree",
                  "arb_repair_slack", "fav_cap_frac", "fav_min_fair", "fav_min_edge", "fav_exit_fair", "fav_stake_frac",
-                 "fav_depth_frac")
+                 "fav_depth_frac", "fav_max_gap", "fav_exit_under_fair")
 
     for name in positive:
         v = getattr(s, name)

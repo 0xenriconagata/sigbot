@@ -34,6 +34,7 @@ which document holds what. Keep it current: update "Where we are" and "Next step
 |---|---|---|
 | A setting's value | server `/opt/sigbot/.env` (then `systemctl restart sigbot`) | Every setting and its default: `src/sigbot/config.py`; examples: `.env.example` |
 | Which strategies open positions | `STRATEGIES` (default `arb,fav`) | What a strategy already holds is always managed |
+| Election night | `deploy/election-night.env.example` (copy its values into `.env`, restart) | 5-second cycle, 4% stakes on sides ≥ 0.97, `FAV_MAX_GAP` 0.35, `FAV_EXIT_UNDER_FAIR` 0.01 |
 | How much each stage may use | `config.py` `STAGE_CAPS`; `Settings.arb_cap`, `fav_cap`, `fav_base` | live40 40k, live80 80k, live100 100k (the whole balance); favourites sized from at most 40k |
 | Risk limits | `risk.py` | cash floor (0 by default: `CASH_FLOOR`), race cap, strategy caps, net direction, daily loss stop |
 | Stage gates (when to move up) | `gate.py` (`DAYS_IN_PREVIOUS`) | `FORCE_STAGE=<stage>` overrides one closed gate |
@@ -73,8 +74,9 @@ Server: `root@<server IP>` (Ubuntu 24.04, DigitalOcean). Code in `/opt/sigbot`, 
 | 1 | done Oct 26 | owner | How markets unresolved at the close are handled: they settle later and count (see Tournament end) | — |
 | 2 | done Oct 21–26 | owner | live40 → live80 → live100 | `LIVE stage=live100` since Oct 26 03:16 UTC |
 | 3 | done Oct 21 | Claude | Turnover study ([`reviews/2026-10-21-turnover-study.md`](reviews/2026-10-21-turnover-study.md)): **no-go**; Plan 4 not built | — |
-| 4 | Oct 28 | owner | `RACE_CAP_FRAC=0.16` and `FAV_SKIP_STATES=` (empty) in `.env`, restart (live100 review, section 3) | G-RI, S-MT, S-NE baskets grow past 8,000 |
-| 5 | Oct 28–30 | Claude | Plan 3 code: favourite top-ups, `FAV_MAX_GAP`, `FAV_EXIT_UNDER_FAIR` (live100 review, section 4) | tests pass, deployed |
+| 4 | Oct 28 | owner | `RACE_CAP_FRAC=0.16` in `.env`, restart (live100 review, section 3) | G-RI, S-MT, S-NE baskets grow past 8,000 |
+| 5 | built Oct 27 | Claude | Plan 3 code on branch `plan-3-election-night`: favourite top-ups, `FAV_MAX_GAP`, `FAV_EXIT_UNDER_FAIR`, `FAV_SKIP_STATES=` clears the list (530 tests) | merged and deployed |
+| 5b | after step 5 | owner | `FAV_SKIP_STATES=` (empty) in `.env`, restart: before the deploy the old loader ignores an empty value | `report` shows favourites in AZ, GA, NV… |
 | 6 | Nov 1–2 | both | Rehearsal: `sigbot verify-map`; the night profile checked with `sigbot check`; KILL cron at 16:55 UTC Nov 4 | |
 | 7 | Nov 2 ~12:00 UTC | owner | `CASH_FLOOR=15000` (the night's reserve) | cash climbs as exits free it |
 | 8 | Nov 3 ~22:00 UTC | owner | Switch `.env` to the night profile (table in the review), restart | `/status` shows the 5-second cycle |
@@ -113,3 +115,4 @@ Plans, all built and deployed:
 | 2d | Oct 14 | Baskets first, favourites held to settlement, fair-value trades off |
 | 2e | Oct 20 | Settlement value in `/status`, gate for today's strategies, bigger basket cap, faster ladder |
 | — | Oct 21 | Audit fixes (gap guard, labels, early basket exit); fair-value short holds removed |
+| 3 | Oct 27 | Election night (plan: live100 review §4): favourite top-ups, `FAV_MAX_GAP`, `FAV_EXIT_UNDER_FAIR`, night profile `deploy/election-night.env.example` |

@@ -99,6 +99,8 @@ def test_strategies_and_new_defaults():
     assert s.fav_skipped == {"AK", "AZ", "CA", "GA", "LA", "ME", "NV", "OR", "WA"}
     assert load_settings({**BASE, "STRATEGIES": " ARB, fav ,"}).enabled == {"arb", "fav"}
     assert load_settings({**BASE, "FAV_SKIP_STATES": "ca, nv"}).fav_skipped == {"CA", "NV"}
+    assert load_settings({**BASE, "FAV_SKIP_STATES": ""}).fav_skipped == frozenset()  # FAV_SKIP_STATES= clears it
+    assert load_settings({**BASE, "CASH_FLOOR": ""}).cash_floor == 0.0  # an empty number keeps its default
 
 
 @pytest.mark.parametrize("name,value", [("STRATEGIES", "arb,yolo"), ("STRATEGIES", "arb,conv"),
@@ -121,6 +123,27 @@ def test_baskets_get_what_the_favourites_cap_leaves(stage, arb, fav, base):
 def test_switched_off_favourites_leave_their_room_to_baskets():
     s = load_settings({"SIG_API_KEY": "k", "TOURNAMENT_SLUG": "t", "STAGE": "live80", "STRATEGIES": "arb"})
     assert (s.fav_cap, s.arb_cap) == (0, 80_000)
+
+
+def test_election_night_gap_and_exit_settings():
+    s = load_settings(BASE)
+    assert (s.fav_max_gap, s.fav_exit_under_fair) == (0.20, 0.0)
+    for name in ("FAV_MAX_GAP", "FAV_EXIT_UNDER_FAIR"):
+        with pytest.raises(ConfigError, match=name):
+            load_settings({**BASE, name: "1.5"})
+
+
+NIGHT = {"STAGE": "live100", "CASH_FLOOR": "0", "FAV_MIN_FAIR": "0.97", "FAV_STAKE_FRAC": "0.04",
+         "FAV_SIZING_CAP": "100000", "FAV_MAX_GAP": "0.35", "FAV_EXIT_UNDER_FAIR": "0.01", "SIG_POLL_S": "5",
+         "REF_POLL_S": "5", "MAX_BOOKS_PER_TICK": "3", "MAX_ORDERS_PER_TICK": "2", "NET_CAP_FRAC": "0.20",
+         "DAILY_LOSS_FRAC": "0.05", "FAV_SKIP_STATES": ""}
+
+
+def test_the_election_night_profile_loads():
+    """deploy/election-night.env.example, as the live100 review's section 4 lists it."""
+    s = load_settings({**BASE, **NIGHT})
+    assert (s.fav_base, s.fav_cap, s.arb_cap, s.fav_skipped) == (100_000, 40_000, 60_000, frozenset())
+    assert s.fav_base * s.fav_stake_frac == 4_000 and s.max_orders_per_tick * 60 / s.sig_poll_s <= s.write_budget
 
 
 def test_fav_sizing_cap_must_be_positive():

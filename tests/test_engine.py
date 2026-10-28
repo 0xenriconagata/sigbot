@@ -473,6 +473,18 @@ def test_a_favourite_is_bought_and_held_while_the_tournament_falls(world):
     assert engine.tick() == [] and ledger.of("fav")[0].qty == 432
 
 
+def test_a_held_favourite_is_topped_up_when_its_stake_grows(world):
+    engine, api, ledger, now, _ = world
+    engine.tick()  # 432 D YES at 0.91: the whole half stake of 400 (one source)
+    now[0] += 10
+    engine.cfg = engine.risk.cfg = replace(CFG, fav_stake_frac=0.04)  # the stake is now 800: 407 more to buy
+    set_market(api, "d", 0.90, 0.91, ask_qty=5000)
+    assert [(f.reason, f.qty, f.price) for f in engine.tick()] == [("fav-entry", 439, 0.91)]  # 406.9 / 0.925
+    assert ledger.of("fav")[0].qty == 871
+    now[0] += 10
+    assert engine.tick() == []  # 6 left of the stake: under the minimum order, nothing more
+
+
 def test_a_favourite_is_sold_once_the_tournament_pays_its_fair_value(world):
     engine, api, ledger, now, _ = world
     engine.tick()
@@ -565,6 +577,8 @@ def test_a_favourite_far_too_cheap_to_be_true_is_not_bought(world):
     set_market(api, "d", 0.59, 0.60)  # 35 points under fair: a mapping mistake, far more likely than a bargain
     assert engine.tick() == [] and ledger.holdings == {} and api.book_reads == 0
     assert any("S-TX" in m and "mapping" in m for m in sent)
+    engine.cfg = engine.risk.cfg = replace(CFG, fav_max_gap=0.40)  # election night, mapping verified: a bargain
+    assert [(f.reason, f.qty, f.price) for f in engine.tick()] == [("fav-entry", 432, 0.60)]
 
 
 def test_status_shows_equity_at_sell_prices_and_at_settlement(world):

@@ -352,18 +352,21 @@ class Engine:
         return tuple(q.bid if q else None for q in (self.quotes.get(l.exchange_id) for l in race.legs))
 
     def _fav_entries(self, claimed: set, now: float) -> List[Intent]:
-        """Favourites to hold to settlement, best expected return first (strategies/favourites.py). One entry per
-        race: a race any strategy holds is left alone."""
+        """Favourites to hold to settlement, best expected return first (strategies/favourites.py). A race another
+        strategy holds is left alone; a race already held as a favourite is topped up to the stake, on the side held."""
         if "fav" not in self.cfg.enabled:
             return []
         picks = []
         for race_key, fv in self.fair.items():
             race = self.catalog.races.get(race_key)
-            if (race is None or race_key in claimed or race_key in self._blocked
-                    or self.ledger.owner(race_key) is not None):
+            owner = self.ledger.owner(race_key)
+            if race is None or race_key in claimed or race_key in self._blocked or owner not in (None, "fav"):
                 continue
             p = fav.pick(race, fv, self.quotes, self.cfg)
-            if p and p.fair - p.price > fav.MAX_GAP:
+            held = self.ledger.of("fav", race_key)
+            if p and held and (p.exchange_id, p.side) != (held[0].exchange_id, held[0].side):
+                continue  # shortcut: only the side held is topped up (another side of the same race is the same bet)
+            if p and p.fair - p.price > self.cfg.fav_max_gap:
                 self.telegram.alert(f"fav-gap-{race_key}", f"{race_key}: the tournament sells {p.side.upper()} at "
                                     f"{p.price:.3f} against a fair value of {p.fair:.3f}: not bought. Check the "
                                     "race's rows in mapping.csv.", every=6 * 3600)
@@ -377,7 +380,7 @@ class Engine:
             book = self._book(p.exchange_id)
             if book is None:  # over the budget or a failed read: try the next one
                 continue
-            i = fav.entry_intent(p, book, self.cfg)
+            i = fav.entry_intent(p, book, self.cfg, self.ledger.cost(p.race, strategy="fav"))
             if i:
                 claimed.add(p.race)
                 out.append(i)
