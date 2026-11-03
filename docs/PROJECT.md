@@ -3,13 +3,15 @@
 Start here. One page for where the project stands, where each rule lives, how to run it, what comes next, and
 which document holds what. Keep it current: update "Where we are" and "Next steps" whenever something ships.
 
-## Where we are (2026-10-27)
+## Where we are (2026-11-03)
 
 - **Running:** live100 (the whole balance) on the server since 2026-10-26 03:16 UTC, after live40 (Oct 21) and
-  live80 (Oct 23); code at `main` 99f82c3 (525 tests). `.env`: `ARB_EARLY_SHARE=0.75`, `FAV_SIZING_CAP=60000`.
+  live80 (Oct 23); code at `main` 88e910c (Plan 3, 530 tests), deployed Oct 28. `.env`: `ARB_EARLY_SHARE=0.75`,
+  `FAV_SIZING_CAP=60000`, `RACE_CAP_FRAC=0.16`, `FAV_SKIP_STATES=`.
 - **Strategies:** baskets and favourites, both held to settlement.
-- **Results:** +3,548 at settlement (realized +882, 17 baskets 77.3k locked +1,474, 39 favourites 16.4k expected
-  +1,192); 0 errors since going live. Leaderboard rank 575 / 1,795 at +1,433 (it marks at market).
+- **Results (Nov 3 04:30 UTC):** +5,536 at settlement (realized arb +1,409, fav +153; 42 favourites 24.0k expected
+  +1,771; the rest locked in baskets); 0 errors since going live; cash ~0. Leaderboard rank 544 / 1,931 at +1,570
+  (it marks at market); lines: top 25% +2,284, 20% +3,954, 15% +6,564.
 - **Review:** [`reviews/2026-10-27-live100-review.md`](reviews/2026-10-27-live100-review.md). Fully deployed, so
   the value now moves only by recycling (+41 a day). Next levers: `RACE_CAP_FRAC=0.16` (the best baskets sit at
   the 8% race cap while cash idles), favourite top-ups (code), and election night (Plan 3, section 4 of the
@@ -74,11 +76,10 @@ Server: `root@<server IP>` (Ubuntu 24.04, DigitalOcean). Code in `/opt/sigbot`, 
 | 1 | done Oct 26 | owner | How markets unresolved at the close are handled: they settle later and count (see Tournament end) | — |
 | 2 | done Oct 21–26 | owner | live40 → live80 → live100 | `LIVE stage=live100` since Oct 26 03:16 UTC |
 | 3 | done Oct 21 | Claude | Turnover study ([`reviews/2026-10-21-turnover-study.md`](reviews/2026-10-21-turnover-study.md)): **no-go**; Plan 4 not built | — |
-| 4 | Oct 28 | owner | `RACE_CAP_FRAC=0.16` in `.env`, restart (live100 review, section 3) | G-RI, S-MT, S-NE baskets grow past 8,000 |
-| 5 | built Oct 27 | Claude | Plan 3 code on branch `plan-3-election-night`: favourite top-ups, `FAV_MAX_GAP`, `FAV_EXIT_UNDER_FAIR`, `FAV_SKIP_STATES=` clears the list (530 tests) | merged and deployed |
-| 5b | after step 5 | owner | `FAV_SKIP_STATES=` (empty) in `.env`, restart: before the deploy the old loader ignores an empty value | `report` shows favourites in AZ, GA, NV… |
-| 6 | Nov 1–2 | both | Rehearsal: `sigbot verify-map`; the night profile checked with `sigbot check`; KILL cron at 16:55 UTC Nov 4 | |
-| 7 | Nov 2 ~12:00 UTC | owner | `CASH_FLOOR=15000` (the night's reserve) | cash climbs as exits free it |
+| 4 | done Oct 28 | owner | `RACE_CAP_FRAC=0.16` and `FAV_SKIP_STATES=` in `.env` | — |
+| 5 | done Oct 28 | Claude | Plan 3 code (favourite top-ups, `FAV_MAX_GAP`, `FAV_EXIT_UNDER_FAIR`, `FAV_SKIP_STATES=` clears the list; 530 tests) merged (88e910c) and deployed 03:45 UTC | — |
+| 6 | done Nov 3 04:30 UTC | Claude | Rehearsal: `verify-map` 0 Senate races differ; the night profile passes `sigbot check` (run with its values as environment variables) | KILL cron still to add (owner, root crontab) |
+| 7 | skipped (owner, Nov 3) | owner | No cash reserve: the night's buys are funded by favourites sold at 0.985+ once their races are called (`FAV_EXIT_UNDER_FAIR`) and by basket exits | — |
 | 8 | Nov 3 ~22:00 UTC | owner | Switch `.env` to the night profile (table in the review), restart | `/status` shows the 5-second cycle |
 | 9 | Nov 3–4 | both | Watch election night; `/stop` at 16:55 UTC Nov 4 (or earlier if anything looks wrong) | |
 | 10 | after Nov 4 | owner | Final report; delete the droplet; decide on publishing the repo | |
