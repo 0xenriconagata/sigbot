@@ -3,7 +3,14 @@
 Start here. One page for where the project stands, where each rule lives, how to run it, what comes next, and
 which document holds what. Keep it current: update "Where we are" and "Next steps" whenever something ships.
 
-## Where we are (2026-11-03)
+## Final result (2026-11-09)
+
+The tournament has ended and every position has settled: balance **108,841.62 (+8,842, +8.84%)**, rank 550 of
+1,969 (top 28%). Baskets +3,915 (51 races, none lost), favourites +4,648 (54 races, two small stop-outs), hand
+trades +279. Full account: [`reviews/2026-11-09-final-review.md`](reviews/2026-11-09-final-review.md). The bot is
+stopped (`KILL` file); the server still runs and holds the only copy of the data.
+
+## Where we were before election night (2026-11-03)
 
 - **Running:** live100 (the whole balance) on the server since 2026-10-26 03:16 UTC, after live40 (Oct 21) and
   live80 (Oct 23); code at `main` 88e910c (Plan 3, 530 tests), deployed Oct 28. `.env`: `ARB_EARLY_SHARE=0.75`,
@@ -100,7 +107,7 @@ Server: `root@<server IP>` (Ubuntu 24.04, DigitalOcean). Code in `/opt/sigbot`, 
 |---|---|
 | `README.md` | Setup, server install, going live, feed, dashboard, Telegram |
 | `docs/PROJECT.md` | This guide |
-| `docs/reviews/` | Dated reviews with their data (Oct 21: strategy review, turnover study; Oct 23, 26, 27: live40, live80, live100 reviews) |
+| `docs/reviews/` | Dated reviews with their data (Oct 21: strategy review, turnover study; Oct 23, 26, 27: live40, live80, live100 reviews; Nov 9: final review) |
 | `docs/superpowers/specs/2026-10-09-sigbot-design.md` | The design spec: goal, facts, strategies, risk, stages (amended per plan) |
 | `docs/superpowers/specs/2026-10-12-sigbot-dashboard-design.md` | The dashboard spec |
 | `docs/superpowers/plans/*.md` | One plan per change, each with a `-ledger.md` decision record (rulings, reviews, deferred minors) |
