@@ -3,6 +3,14 @@
 Automated trader for the **Susquehanna Predictions Cup – Midterm Elections** (Oct 1 – Nov 4, 2026, 12:00 ET),
 using the official Super Market API. Goal: a steady top-percentile finish with a clean trading record.
 
+> **Status: finished.** The tournament ended on 2026-11-04. The bot traded the tournament's own currency
+> (100,000 SUSQies to start; not real money) live for 14.5 days and finished at **108,841.62 (+8.84%), rank 550 of
+> 1,969**: baskets +3,915, favourites +4,648. What worked and what did not:
+> [`docs/reviews/2026-11-09-final-review.md`](docs/reviews/2026-11-09-final-review.md).
+>
+> The rest of this page is the operating manual as it stood while the bot was running. Nothing here is financial
+> advice.
+
 **Where the project stands, where each rule lives and what comes next: [`docs/PROJECT.md`](docs/PROJECT.md).**
 
 It runs these strategies, all of which only take orders already on the book. `STRATEGIES` says which may open new

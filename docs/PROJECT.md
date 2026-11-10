@@ -7,8 +7,12 @@ which document holds what. Keep it current: update "Where we are" and "Next step
 
 The tournament has ended and every position has settled: balance **108,841.62 (+8,842, +8.84%)**, rank 550 of
 1,969 (top 28%). Baskets +3,915 (51 races, none lost), favourites +4,648 (54 races, two small stop-outs), hand
-trades +279. Full account: [`reviews/2026-11-09-final-review.md`](reviews/2026-11-09-final-review.md). The bot is
-stopped (`KILL` file); the server still runs and holds the only copy of the data.
+trades +279. Full account: [`reviews/2026-11-09-final-review.md`](reviews/2026-11-09-final-review.md). The bot's
+services were stopped on Nov 10 and the server's data (trade database, feed recordings, logs) was archived offline;
+it is not part of this repository.
+
+Commit ids quoted in these documents (for example "main 88e910c") come from before the history was rewritten to
+the author's current address. They no longer exist: find a commit by its subject line instead.
 
 ## Where we were before election night (2026-11-03)
 
@@ -89,7 +93,7 @@ Server: `root@<server IP>` (Ubuntu 24.04, DigitalOcean). Code in `/opt/sigbot`, 
 | 7 | skipped (owner, Nov 3) | owner | No cash reserve: the night's buys are funded by favourites sold at 0.985+ once their races are called (`FAV_EXIT_UNDER_FAIR`) and by basket exits | — |
 | 8 | Nov 3 ~22:00 UTC | owner | Switch `.env` to the night profile (table in the review), restart | `/status` shows the 5-second cycle |
 | 9 | Nov 3–4 | both | Watch election night; `/stop` at 16:55 UTC Nov 4 (or earlier if anything looks wrong) | |
-| 10 | after Nov 4 | owner | Final report; delete the droplet; decide on publishing the repo | |
+| 10 | done Nov 9–10 | both | Final review written (Nov 9); services stopped and the server's data archived (Nov 10); deleting the droplet and publishing the repo are the owner's | |
 
 ## Backlog (known small issues, none blocks going live)
 
